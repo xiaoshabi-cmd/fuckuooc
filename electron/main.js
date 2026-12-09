@@ -23,69 +23,60 @@ if (!gotSingleLock) {
 }
 
 // ============================================================
-// 配置管理
+// 配置文件位置
+// 开发态沿用项目根 config.txt；打包后写 userData，
+// 避免往只读的安装目录（asar / Program Files）里写配置。
 // ============================================================
-const CONFIG_PATH = path.join(__dirname, '..', 'config.txt');
+const IS_PACKAGED = app.isPackaged;
+const PROJECT_CONFIG_PATH = path.join(__dirname, '..', 'config.txt');
+const USER_CONFIG_PATH = path.join(app.getPath('userData'), 'config.txt');
+const CONFIG_PATH = IS_PACKAGED ? USER_CONFIG_PATH : PROJECT_CONFIG_PATH;
 
-function readConfig() {
-  const cfg = {};
-  if (!fs.existsSync(CONFIG_PATH)) return cfg;
-  for (const line of fs.readFileSync(CONFIG_PATH, 'utf-8').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const idx = trimmed.indexOf('=');
-    if (idx <= 0) continue;
-    const key = trimmed.slice(0, idx).trim();
-    const val = trimmed.slice(idx + 1).trim();
-    if (key) cfg[key] = val;
+// utils/config 在首次 require 时读取该路径
+process.env.FUCKUOOC_CONFIG_PATH = CONFIG_PATH;
+
+// 打包后首次启动：把旧的位置（安装目录旁）的配置迁移过来
+function migrateLegacyConfig() {
+  if (!IS_PACKAGED) return;
+  try {
+    if (fs.existsSync(CONFIG_PATH)) return;
+    if (!fs.existsSync(PROJECT_CONFIG_PATH)) return;
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    fs.copyFileSync(PROJECT_CONFIG_PATH, CONFIG_PATH);
+  } catch (err) {
+    console.warn('迁移旧配置失败:', err.message);
   }
-  return cfg;
+}
+migrateLegacyConfig();
+
+// ============================================================
+// 配置模块（统一来源：utils/config.js）
+// ============================================================
+let configModule = null;
+
+function getConfigModule() {
+  if (!configModule) {
+    configModule = require('../utils/config');
+  }
+  return configModule;
 }
 
-function writeConfig(cfg) {
-  const lines = [];
-  lines.push('# UOOC 账号');
-  lines.push(`USERNAME=${cfg.USERNAME || ''}`);
-  lines.push(`PASSWORD=${cfg.PASSWORD || ''}`);
-  lines.push('');
-  lines.push('# LLM 配置');
-  lines.push(`API_KEY=${cfg.API_KEY || ''}`);
-  lines.push('');
-  lines.push('# 默认模型（答题用）');
-  lines.push(`MODEL=${cfg.MODEL || 'doubao-seed-2-0-mini-260215'}`);
-  lines.push('');
-  lines.push('# 重试模型（答错后重做用，用更强的模型）');
-  lines.push(`RETRY_MODEL=${cfg.RETRY_MODEL || 'doubao-seed-2-0-lite-260215'}`);
-  lines.push('');
-  lines.push('# API 地址');
-  lines.push(`BASE_URL=${cfg.BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3/chat/completions'}`);
-  lines.push('');
-  lines.push('# 运行设置');
-  lines.push(`HEADLESS=${cfg.HEADLESS || 'false'}`);
-  lines.push(`SLOW_MO=${cfg.SLOW_MO || '100'}`);
-  lines.push(`COURSE_CONCURRENCY=${cfg.COURSE_CONCURRENCY || '3'}`);
-  lines.push(`MAX_COURSES=${cfg.MAX_COURSES || '0'}`);
-  lines.push('');
-  lines.push('# 功能开关');
-  lines.push(`ENABLE_LEARNING=${cfg.ENABLE_LEARNING || 'true'}`);
-  lines.push(`ENABLE_DISCUSSION=${cfg.ENABLE_DISCUSSION || 'false'}`);
-  lines.push(`ENABLE_HOMEWORK=${cfg.ENABLE_HOMEWORK || 'false'}`);
-  lines.push('');
-  lines.push('# 评论设置');
-  lines.push(`DISCUSSION_INTERVAL_MS=${cfg.DISCUSSION_INTERVAL_MS || '65000'}`);
-  lines.push(`DISCUSSION_MAX_POSTS=${cfg.DISCUSSION_MAX_POSTS || '3'}`);
-  lines.push(`DISCUSSION_SCAN_PAGES=${cfg.DISCUSSION_SCAN_PAGES || '1'}`);
-  lines.push(`DISCUSSION_MAX_ROUNDS=${cfg.DISCUSSION_MAX_ROUNDS || '5'}`);
-  lines.push('');
-  lines.push('# 作业设置');
-  lines.push(`HOMEWORK_MAX_TASKS=${cfg.HOMEWORK_MAX_TASKS || '0'}`);
-  lines.push('');
-  lines.push('# GUI 设置');
-  lines.push(`CLOSE_BROWSER_ON_FINISH=${cfg.CLOSE_BROWSER_ON_FINISH || 'false'}`);
-  lines.push(`CLOSE_APP_ON_FINISH=${cfg.CLOSE_APP_ON_FINISH || 'false'}`);
-  lines.push(`AUTO_SAVE_LOG=${cfg.AUTO_SAVE_LOG || 'false'}`);
-  lines.push(`START_MINIMIZED=${cfg.START_MINIMIZED || 'false'}`);
-  fs.writeFileSync(CONFIG_PATH, lines.join('\n'), 'utf-8');
+function readConfig() {
+  return getConfigModule().readConfig();
+}
+
+function writeConfig(values) {
+  return getConfigModule().writeConfig(values);
+}
+
+// 业务模块在首次 require 时快照了配置常量，重新开始任务前必须清缓存，
+// 否则 GUI 里改完配置点“开始”仍然用旧账号 —— 原来就存在这个问题。
+function purgeBusinessModuleCache() {
+  const utilsDir = path.join(__dirname, '..', 'utils');
+  for (const key of Object.keys(require.cache)) {
+    if (key.startsWith(utilsDir)) delete require.cache[key];
+  }
+  configModule = null;
 }
 
 // ============================================================
@@ -95,6 +86,24 @@ function ensureLogsDir() {
   if (!fs.existsSync(LOGS_DIR)) {
     fs.mkdirSync(LOGS_DIR, { recursive: true });
   }
+}
+
+// 日志里出现的密钥一律打码，避免截图/导出把凭据带出去
+function scrubSecrets(text) {
+  let output = String(text == null ? '' : text);
+  try {
+    const cfg = readConfig();
+    const { maskSecret } = getConfigModule();
+    for (const key of ['API_KEY', 'PASSWORD']) {
+      const value = String(cfg[key] || '');
+      if (value.length >= 6) {
+        output = output.split(value).join(maskSecret(value));
+      }
+    }
+  } catch {
+    // 配置读不到时按原文输出
+  }
+  return output;
 }
 
 function saveLogsToFile() {
@@ -168,15 +177,16 @@ class TaskRunner extends EventEmitter {
 
     // 校验必要配置
     const cfg = readConfig();
-    if (!cfg.USERNAME || !cfg.PASSWORD) {
-      logEmitter.emit('log', { level: 'error', message: '请先在配置页面填写 USERNAME 和 PASSWORD' });
-      this.emit('status', { running: false, stats: this.stats, error: '缺少账号配置' });
+    const validation = getConfigModule().validateConfig(cfg);
+    if (validation.errors.length > 0) {
+      for (const message of validation.errors) {
+        logEmitter.emit('log', { level: 'error', message: `配置缺失：${message}`, timestamp: Date.now() });
+      }
+      this.emit('status', { running: false, stats: this.stats, error: validation.errors.join('；') });
       return;
     }
-    if (!cfg.API_KEY) {
-      logEmitter.emit('log', { level: 'error', message: '请先在配置页面填写 API_KEY' });
-      this.emit('status', { running: false, stats: this.stats, error: '缺少 API Key 配置' });
-      return;
+    for (const message of validation.warnings) {
+      logEmitter.emit('log', { level: 'warn', message, timestamp: Date.now() });
     }
 
     this.running = true;
@@ -192,77 +202,75 @@ class TaskRunner extends EventEmitter {
     this.emit('status', { running: true, stats: this.stats });
 
     let browserWasClosed = false;
+    const originalLog = console.log;
+    const originalError = console.error;
 
     try {
-      // 重定向 console.log 到日志发射器
-      const originalLog = console.log;
-      const originalError = console.error;
-
+      // 重定向 console 到日志发射器（密钥打码后再进 UI / 日志文件）
       console.log = (...args) => {
         originalLog(...args);
-        const message = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
+        const message = scrubSecrets(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' '));
         logEmitter.emit('log', { level: 'info', message, timestamp: Date.now() });
       };
       console.error = (...args) => {
         originalError(...args);
-        const message = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
+        const message = scrubSecrets(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' '));
         logEmitter.emit('log', { level: 'error', message, timestamp: Date.now() });
       };
 
-      // 动态加载并运行现有业务逻辑
-      // 设置环境变量跳过 config.js 的 process.exit 校验
-      process.env.FUCKUOOC_SKIP_VALIDATION = '1';
+      // 让 GUI 修改后的配置生效，再加载业务逻辑
+      purgeBusinessModuleCache();
       const { run } = require('../utils/login');
 
-      // 传递 onStats 回调以同步统计数据
       const result = await run({
         ...options,
+        signal: this.abortController.signal,
         onStats: (update) => {
           this.updateStats(update);
         }
       });
 
-      browserWasClosed = result?.browserDisconnected === true;
-
-      // 恢复原始 console
-      console.log = originalLog;
-      console.error = originalError;
+      browserWasClosed = result && result.browserDisconnected === true;
 
       if (browserWasClosed) {
         this.emit('status', { running: false, stats: this.stats, stopped: true, reason: 'browser_closed' });
+      } else if (result && result.stopped === true) {
+        this.emit('status', { running: false, stats: this.stats, stopped: true, reason: 'user_stopped' });
       } else {
         this.stats.completedCourses = this.stats.totalCourses;
         this.emit('status', { running: false, stats: this.stats, completed: true });
       }
     } catch (err) {
-      logEmitter.emit('log', { level: 'error', message: `任务执行失败: ${err.message}` });
+      logEmitter.emit('log', { level: 'error', message: `任务执行失败: ${err.message}`, timestamp: Date.now() });
       this.emit('status', { running: false, stats: this.stats, error: err.message });
     } finally {
+      console.log = originalLog;
+      console.error = originalError;
       this.running = false;
       this.abortController = null;
 
       // 任务结束后按设置执行清理
-      const cfg = readConfig();
-      if (cfg.AUTO_SAVE_LOG === 'true') {
+      const cfgAfter = readConfig();
+      if (cfgAfter.AUTO_SAVE_LOG === 'true') {
         saveLogsToFile();
       }
-      if (cfg.CLOSE_BROWSER_ON_FINISH === 'true') {
+      if (cfgAfter.CLOSE_BROWSER_ON_FINISH === 'true') {
         logEmitter.emit('log', { level: 'info', message: '任务结束，浏览器已由业务逻辑关闭', timestamp: Date.now() });
       }
-      if (cfg.CLOSE_APP_ON_FINISH === 'true') {
+      if (cfgAfter.CLOSE_APP_ON_FINISH === 'true') {
         logEmitter.emit('log', { level: 'info', message: '任务结束，即将关闭应用...', timestamp: Date.now() });
         setTimeout(() => app.quit(), 1500);
       }
     }
   }
 
+  // 真正把“停止”传到业务层：signal 被 abort 后，学习循环会在下一个检查点退出
   stop() {
     if (!this.running) return;
-    this.running = false;
     if (this.abortController) {
       this.abortController.abort();
     }
-    logEmitter.emit('log', { level: 'warn', message: '正在停止任务...' });
+    logEmitter.emit('log', { level: 'warn', message: '正在停止任务（当前课程结束后退出）...', timestamp: Date.now() });
     this.emit('status', { running: false, stats: this.stats, stopped: true });
   }
 
@@ -276,6 +284,7 @@ class TaskRunner extends EventEmitter {
 // 窗口管理
 // ============================================================
 function createMainWindow() {
+  const iconPath = path.join(__dirname, 'renderer', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 720,
@@ -283,14 +292,14 @@ function createMainWindow() {
     minHeight: 600,
     frame: false,
     backgroundColor: '#1A1D23',
-    icon: fs.existsSync(path.join(__dirname, 'renderer', 'icon.png'))
-      ? path.join(__dirname, 'renderer', 'icon.png')
-      : undefined,
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      // 渲染进程只通过 preload 暴露的白名单 API 通信，无需 node 集成
+      sandbox: true,
+      webviewTag: false
     },
     show: false
   });
@@ -321,17 +330,11 @@ function createTray() {
   const iconPath = path.join(__dirname, 'renderer', 'icon.png');
   let trayIcon;
   try {
-    if (fs.existsSync(iconPath)) {
-      const originalIcon = nativeImage.createFromPath(iconPath);
-      if (!originalIcon.isEmpty()) {
-        // 托盘图标标准尺寸：16x16
-        trayIcon = originalIcon.resize({ width: 16, height: 16 });
-      } else {
-        throw new Error('icon empty');
-      }
-    } else {
-      throw new Error('icon file not found');
-    }
+    if (!fs.existsSync(iconPath)) throw new Error('icon file not found');
+    const originalIcon = nativeImage.createFromPath(iconPath);
+    if (originalIcon.isEmpty()) throw new Error('icon empty');
+    // 托盘图标标准尺寸：16x16
+    trayIcon = originalIcon.resize({ width: 16, height: 16 });
   } catch (err) {
     console.warn('托盘图标加载失败:', err.message);
     trayIcon = nativeImage.createEmpty();
@@ -360,6 +363,23 @@ function createTray() {
 // ============================================================
 // IPC 通信处理
 // ============================================================
+const MASK_PATTERN = /\*{2,}/;
+
+// GUI 回传的可能是掩码值（用户没改），此时保留磁盘上的真实值
+function isMaskedValue(value) {
+  return typeof value === 'string' && MASK_PATTERN.test(value);
+}
+
+function mergeMaskedSecrets(incoming, current) {
+  const next = { ...incoming };
+  for (const key of ['API_KEY', 'PASSWORD']) {
+    if (Object.prototype.hasOwnProperty.call(next, key) && isMaskedValue(next[key])) {
+      next[key] = current[key] || '';
+    }
+  }
+  return next;
+}
+
 function setupIPC() {
   // 窗口控制
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
@@ -369,11 +389,33 @@ function setupIPC() {
   });
   ipcMain.on('window:close', () => mainWindow?.hide());
 
-  // 配置管理
-  ipcMain.handle('config:read', () => readConfig());
-  ipcMain.handle('config:write', (event, cfg) => {
-    writeConfig(cfg);
-    return { success: true };
+  // 配置管理（读：脱敏；写：掩码回填）
+  ipcMain.handle('config:read', () => getConfigModule().publicConfig(readConfig()));
+
+  ipcMain.handle('config:write', (event, incoming) => {
+    try {
+      const current = readConfig();
+      const next = mergeMaskedSecrets(incoming || {}, current);
+      writeConfig(next);
+      const validation = getConfigModule().validateConfig(next);
+      return {
+        success: true,
+        path: CONFIG_PATH,
+        errors: validation.errors,
+        warnings: validation.warnings
+      };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('config:validate', () => {
+    const validation = getConfigModule().validateConfig(readConfig());
+    return {
+      ...validation,
+      path: CONFIG_PATH,
+      provider: getConfigModule().detectProvider(getConfigModule().API_BASE_URL)
+    };
   });
 
   // 自启动管理
@@ -428,13 +470,18 @@ function setupIPC() {
   ipcMain.handle('log:save', () => saveLogsToFile());
 
   // 系统信息
-  ipcMain.handle('system:info', () => ({
-    nodeVersion: process.version,
-    electronVersion: process.versions.electron,
-    platform: process.platform,
-    arch: process.arch,
-    appVersion: app.getVersion()
-  }));
+  ipcMain.handle('system:info', () => {
+    const caps = require('../utils/module').getRuntimeCapabilities();
+    return {
+      nodeVersion: process.version,
+      electronVersion: process.versions.electron,
+      platform: process.platform,
+      arch: process.arch,
+      appVersion: app.getVersion(),
+      configPath: CONFIG_PATH,
+      provider: caps
+    };
+  });
 }
 
 // ============================================================
