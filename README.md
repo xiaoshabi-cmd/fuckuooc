@@ -37,8 +37,11 @@
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/btop251/fuckuooc
+git clone <你的仓库地址>
 cd fuckuooc
+
+# 生成本地配置：config.txt 已被 .gitignore 忽略，永远不会被提交
+copy config.txt.example config.txt
 ```
 
 ### 2. 安装依赖
@@ -57,13 +60,22 @@ npx playwright install chromium
 USERNAME=你的手机号
 PASSWORD=你的密码
 
-# LLM 配置
-API_KEY=你的火山引擎API密钥
+# LLM 配置（默认走 DeepSeek 官方接口）
+API_KEY=你的 DeepSeek API 密钥
+MODEL=deepseek-chat
+BASE_URL=https://api.deepseek.com/chat/completions
 ```
 
-API 密钥从火山引擎获取：<https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey>（低价 / 免费使用，详见下方[免费获取 API Key](#-免费获取火山引擎-api-key)）
+DeepSeek API 密钥获取：<https://platform.deepseek.com/api_keys>
 
-其他配置项（模型名称、API 地址等）已有默认值，一般无需修改。完整配置说明见下方[配置参考](#配置参考)。
+保存后先跑一次自检，它会检查端点、模型名、浏览器通道是否匹配：
+
+```bash
+npm run doctor
+```
+
+> ⚠️ **图像能力限制**：DeepSeek 官方接口目前按纯文本处理。图片题若被接口拒绝，程序会自动跳过识图、落到选项穷举兜底，不会卡死；若你换成支持多模态的兼容端点（如火山方舟 doubao），识图能力随之恢复。
+> 如果你的端点其实支持图像，可在 `config.txt` 设 `VISION_SUPPORTED=true` 强制启用。
 
 ### 4. 运行
 
@@ -125,9 +137,12 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 | `USERNAME` | UOOC 登录手机号 | （必填） |
 | `PASSWORD` | UOOC 登录密码 | （必填） |
 | `API_KEY` | 大模型 API Key | （必填） |
-| `MODEL` | 模型名称（需支持多模态图片输入） | `doubao-seed-2-0-mini-260215` |
-| `RETRY_MODEL` | 重做测验时使用的模型名称 | `doubao-seed-2-0-lite-260215` |
-| `BASE_URL` | OpenAI 兼容的 chat/completions 接口地址 | `https://ark.cn-beijing.volces.com/api/v3/chat/completions` |
+| `MODEL` | 主模型 | `deepseek-chat` |
+| `RETRY_MODEL` | 答错后重做用的模型 | `deepseek-reasoner` |
+| `BASE_URL` | OpenAI 兼容的 chat/completions 地址（会自动补全路径） | `https://api.deepseek.com/chat/completions` |
+| `BROWSER_CHANNEL` | 浏览器通道：`chrome` / `msedge`；留空按 Chrome→Edge→Chromium 回退 | 空 |
+| `VISION_SUPPORTED` | 强制声明端点是否支持图像输入 | 按供应商推断 |
+| `THINKING_SUPPORTED` | 强制声明是否发送 thinking 参数 | 按供应商推断 |
 
 ### 运行须知
 
@@ -169,20 +184,27 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 
 ```
 start.js
-config.txt
+config.txt.example     # 配置模板（进仓库）
+config.txt             # 本地配置（.gitignore 忽略）
 utils/
   browser.js         # 浏览器启动、验证码、人类点击
   cli.js             # 启动时两个开关
-  config.js          # 配置读取
+  config.js          # 配置读取、校验、供应商识别
   course.js          # 学习窗口主循环
   discussion.js      # 评论逻辑
   login.js           # 登录与总调度
   logger.js          # 彩色日志
-  module.js          # 大模型调用
+  module.js          # 统一大模型调用层
   quiz.js            # 测验处理
   task.js            # 作业处理
   task_worker.js     # 评论/作业独立窗口
   video.js           # 视频播放与进度记录
+scripts/
+  check.js           # 静态检查：语法 / 密钥 / 悬空 require / 循环依赖
+  doctor.js          # 配置自检：端点、模型、浏览器通道
+test/
+  config.test.js     # 配置解析与校验
+  module.test.js     # LLM 响应解析
 data/
   <username>/
     <courseId>.txt
@@ -190,6 +212,20 @@ data/
 ```
 
 如需详细了解实现原理，请移步 [原理.md](原理.md)。
+
+---
+
+## 🛠 开发与自检
+
+```bash
+npm run doctor    # 配置自检（加 --ping 可测试 Key 与端点连通性）
+npm run check     # 静态检查：语法、疑似密钥、悬空 require、循环依赖
+npm test          # 单元测试（node:test，零依赖）
+npm run verify    # check + test
+```
+
+三个命令都不需要额外依赖，CI 配置见 `.github/workflows/ci.yml`。
+与上游仓库的同步策略（只 cherry-pick）见 [FORK.md](FORK.md)。
 
 ---
 
