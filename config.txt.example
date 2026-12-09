@@ -1,0 +1,51 @@
+# ============================================================
+# FuckUOOC 配置模板
+# 用法：复制为 config.txt 后填写。config.txt 已被 .gitignore 忽略，
+#       永远不会被提交。GUI 首次启动也会自动从本模板生成。
+# ============================================================
+
+# ---- UOOC 账号 ----
+USERNAME=你的手机号
+PASSWORD=你的密码
+
+# ---- 大模型 ----
+API_KEY=
+
+# 默认模型（答题用）
+MODEL=deepseek-chat
+
+# 重试模型（答错后重做用，通常换更强的模型）
+RETRY_MODEL=deepseek-reasoner
+
+# API 地址，必须是完整的 chat/completions 端点
+# DeepSeek 官方：https://api.deepseek.com/chat/completions
+# 火山方舟：    https://ark.cn-beijing.volces.com/api/v3/chat/completions
+BASE_URL=https://api.deepseek.com/chat/completions
+
+# ---- 运行设置 ----
+HEADLESS=false
+SLOW_MO=100
+COURSE_CONCURRENCY=4
+MAX_COURSES=0
+# 浏览器通道：chrome / msedge / chromium（留空=自动回退）
+BROWSER_CHANNEL=
+
+# ---- 功能开关 ----
+ENABLE_LEARNING=true
+ENABLE_DISCUSSION=false
+ENABLE_HOMEWORK=false
+
+# ---- 评论设置 ----
+DISCUSSION_INTERVAL_MS=65000
+DISCUSSION_MAX_POSTS=3
+DISCUSSION_SCAN_PAGES=1
+DISCUSSION_MAX_ROUNDS=5
+
+# ---- 作业设置 ----
+HOMEWORK_MAX_TASKS=0
+
+# ---- GUI 设置 ----
+CLOSE_BROWSER_ON_FINISH=false
+CLOSE_APP_ON_FINISH=false
+AUTO_SAVE_LOG=false
+START_MINIMIZED=false

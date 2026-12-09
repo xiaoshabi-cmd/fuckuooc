@@ -97,9 +97,9 @@ graph TD
 **现状**：
 ```ini
 # config.txt（实际内容）
-USERNAME=13422764720
-PASSWORD=L20060523
-API_KEY=sk-ecdfc0ebdc5b410f85eaf2dd274ace6e
+USERNAME=<手机号，已脱敏>
+PASSWORD=<明文密码，已脱敏>
+API_KEY=sk-<32位十六进制，已脱敏>
 ```
 
 **影响**：

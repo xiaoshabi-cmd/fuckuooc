@@ -1,7 +1,21 @@
-data/
+# 依赖与构建产物
 node_modules/
-.codex/
-.codebuddy/
 dist/
 out/
+
+# 本地配置与用户数据（含账号、密码、API Key，禁止提交）
+data/
+config.txt
+debug_screen.png
+*.log
+*.png.bak
+
+# 编辑器 / AI 工具缓存
+.codex/
+.codebuddy/
+.vscode/
+.idea/
+
+# 可执行文件与一次性脚本
 *.exe
+purge-project.ps1
