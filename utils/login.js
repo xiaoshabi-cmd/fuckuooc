@@ -16,7 +16,12 @@ const {
 const { launchBrowser, locateInAnyFrame, humanClick, handleCaptcha } = require('./browser');
 const { learnCourse } = require('./course');
 const { runCourseTaskWorker } = require('./task_worker');
-const { createLogger } = require('./logger');
+const { createLogger, ignoreReason } = require('./logger');
+
+// 课程列表为空时的重试策略（移植自上游 8121b02 / 8083ac0：
+// 页面刷新后课程接口可能还没返回，直接判“没有课程”会误判成任务结束）
+const MAX_COURSE_REFRESH_RETRIES = 3;
+const COURSE_REFRESH_INTERVAL_MS = 5000;
 
 const DEFAULT_OPTIONS = {
     enableLearning: ENABLE_LEARNING,
@@ -30,11 +35,24 @@ const DEFAULT_OPTIONS = {
     homeworkMaxTasks: HOMEWORK_MAX_TASKS
 };
 
+// 直接进入课程中心。超时不抛错，交给上层重试（移植自上游 8083ac0）
+async function gotoCourseCenter(page, log = console.log) {
+    try {
+        await page.goto(COURSE_CENTER_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        return true;
+    } catch (err) {
+        log(`⚠️ 进入课程中心失败: ${String(err.message).split('\n')[0]}`);
+        return false;
+    }
+}
+
 async function collectCourseIds(page) {
     const buttons = page.locator('a.course-right-bottom-btn, a:has-text("继续学习"), a:has-text("开始学习"), a:has-text("查看课程")');
     try {
         await buttons.first().waitFor({ state: 'visible', timeout: 10000 });
-    } catch {}
+    } catch (err) {
+        ignoreReason('等待课程按钮可见', err);
+    }
 
     const count = await buttons.count();
     console.log(`找到 ${count} 个课程按钮`);
@@ -61,7 +79,9 @@ async function collectCourseIds(page) {
                     || container.querySelector('[class*="title"], [class*="name"]');
                 return titleEl ? (titleEl.innerText || '').trim() : '';
             }) || '';
-        } catch {}
+        } catch (err) {
+            ignoreReason('读取课程名称', err);
+        }
 
         // 如果找不到中文名称，从页面标题或其他元素中提取
         if (!courseName) {
@@ -132,6 +152,10 @@ async function run(runtimeOptions = {}) {
     const options = { ...DEFAULT_OPTIONS, ...runtimeOptions };
     options.enableTaskWorker = options.enableDiscussion || options.enableHomework;
 
+    // GUI 的“停止”按钮通过 signal 传进来；CLI 模式没有 signal
+    const signal = options.signal || null;
+    const aborted = () => Boolean(signal && signal.aborted);
+
     const onStats = options.onStats || (() => {});
 
     const { browser, context, page } = await launchBrowser();
@@ -153,24 +177,37 @@ async function run(runtimeOptions = {}) {
             throw loginErr;
         }
 
-        try {
-            await page.goto(COURSE_CENTER_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
-        } catch (navErr) {
+        await gotoCourseCenter(page);
+        if (browserDisconnected) {
+            console.log('浏览器已关闭，任务停止');
+            return { browserDisconnected: true };
+        }
+        await page.waitForTimeout(5000);
+
+        // 课程列表可能因接口未返回而暂时为空：重新进入课程中心重试，
+        // 避免把“还没加载出来”误判成“没有课程”
+        let courses = [];
+        for (let attempt = 1; attempt <= MAX_COURSE_REFRESH_RETRIES; attempt++) {
+            courses = await collectCourseIds(page);
+            if (courses.length > 0) break;
+            if (attempt >= MAX_COURSE_REFRESH_RETRIES) break;
+
+            console.log(`🔄 暂未找到课程，${COURSE_REFRESH_INTERVAL_MS / 1000} 秒后重新进入课程中心 (${attempt}/${MAX_COURSE_REFRESH_RETRIES})...`);
+            await page.waitForTimeout(COURSE_REFRESH_INTERVAL_MS);
             if (browserDisconnected) {
                 console.log('浏览器已关闭，任务停止');
                 return { browserDisconnected: true };
             }
-            throw navErr;
+            await gotoCourseCenter(page);
+            await page.waitForTimeout(3000);
         }
-        await page.waitForTimeout(5000);
 
-        let courses = await collectCourseIds(page);
         if (MAX_COURSES > 0) {
             courses = courses.slice(0, MAX_COURSES);
         }
 
         if (courses.length === 0) {
-            console.log('没有课程可处理');
+            console.log(`没有课程可处理（已重试 ${MAX_COURSE_REFRESH_RETRIES} 次）`);
             return;
         }
 
@@ -196,7 +233,7 @@ async function run(runtimeOptions = {}) {
             let failedCount = 0;
 
             async function processCourse(course, index) {
-                if (browserDisconnected) return;
+                if (browserDisconnected || aborted()) return;
 
                 const courseId = course.id;
                 const courseName = course.name || courseId;
@@ -238,7 +275,7 @@ async function run(runtimeOptions = {}) {
             const queue = courses.map((course, index) => () => processCourse(course, index));
 
             for (const task of queue) {
-                if (browserDisconnected) break;
+                if (browserDisconnected || aborted()) break;
                 if (pending.size >= COURSE_CONCURRENCY) {
                     await Promise.race(pending);
                 }
@@ -258,11 +295,14 @@ async function run(runtimeOptions = {}) {
 
         if (browserDisconnected) {
             console.log('\n浏览器已关闭，任务已停止');
-            return { browserDisconnected: true };
-        } else {
-            console.log('\n所有课程处理完毕');
-            return { browserDisconnected: false };
+            return { browserDisconnected: true, stopped: false };
         }
+        if (aborted()) {
+            console.log('\n已按请求停止任务');
+            return { browserDisconnected: false, stopped: true };
+        }
+        console.log('\n所有课程处理完毕');
+        return { browserDisconnected: false, stopped: false };
     } finally {
         // 安全关闭浏览器
         if (!browserDisconnected) {

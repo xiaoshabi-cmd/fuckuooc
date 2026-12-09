@@ -92,30 +92,14 @@ async function processQuizQuestions(page, log, courseId) {
 
         log('📤 提交试卷...');
         try {
-            const button = await locate('button:has-text("提交试卷")');
-            if (button) await button.click();
-        } catch {
-            const button = await locate('button:has-text("提交试卷")');
-            if (button) await button.click();
+            const openButton = await locate('button:has-text("提交试卷")');
+            if (openButton) await openButton.click();
+        } catch (err) {
+            log(`⚠️ 打开提交面板失败: ${err.message}`);
         }
         await page.waitForTimeout(3000);
 
-        await handleCaptcha(page, locate, async () => {
-            const button = await locate('div.btn.btn-warning:has-text("提交"), button.btn.btn-warning:has-text("提交")');
-            if (!button) return false;
-            return !(await button.evaluate(element => element.classList.contains('disabled') || element.disabled));
-        }, 10, log);
-
-        const finalBtn = await locate('div.btn.btn-warning:has-text("提交"), button.btn.btn-warning:has-text("提交")');
-        if (finalBtn) {
-            try {
-                await humanClick(page, finalBtn);
-                log('✅ 已提交');
-            } catch (err) {
-                log(`❌ 提交失败: ${err.message}`);
-                break;
-            }
-        }
+        if (!await confirmQuizSubmission(page, log, locate)) break;
 
         await page.waitForTimeout(3000);
         const failMsg = await checkFailDialog(page, log);
@@ -537,6 +521,45 @@ async function applyAnswers(page, answersMap) {
     }
 }
 
+// 通过智能验证后确认提交；提交弹窗未消失时重试一轮验证
+// 移植自上游 d871f66（handle delayed captcha and quiz success dialog）
+async function confirmQuizSubmission(page, log, locate) {
+    const submitSelector = 'div.btn.btn-warning:has-text("提交"), button.btn.btn-warning:has-text("提交")';
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        await handleCaptcha(page, locate, async () => {
+            const button = await locate(submitSelector);
+            if (!button) return false;
+            return !(await button.evaluate(element => element.classList.contains('disabled') || element.disabled));
+        }, 10, log);
+
+        const finalBtn = await locate(submitSelector);
+        if (!finalBtn) return true;
+
+        try {
+            await humanClick(page, finalBtn);
+        } catch (err) {
+            log(`❌ 提交失败: ${err.message}`);
+            return false;
+        }
+
+        await page.waitForTimeout(3000);
+        if (await locate('.layui-layer-content:has-text("测验通过")')) {
+            log('✅ 测验已通过');
+            return true;
+        }
+        if (!await locate(submitSelector)) {
+            log('✅ 已提交');
+            return true;
+        }
+
+        if (attempt === 0) log('⚠️ 提交弹窗未消失，重新验证...');
+    }
+
+    log('❌ 提交弹窗仍未消失');
+    return false;
+}
+
 async function submitAndCheck(page, log, locate) {
     log('📤 提交试卷...');
     try {
@@ -548,22 +571,7 @@ async function submitAndCheck(page, log, locate) {
     }
     await page.waitForTimeout(3000);
 
-    await handleCaptcha(page, locate, async () => {
-        const button = await locate('div.btn.btn-warning:has-text("提交"), button.btn.btn-warning:has-text("提交")');
-        if (!button) return false;
-        return !(await button.evaluate(element => element.classList.contains('disabled') || element.disabled));
-    }, 10, log);
-
-    const finalBtn = await locate('div.btn.btn-warning:has-text("提交"), button.btn.btn-warning:has-text("提交")');
-    if (finalBtn) {
-        try {
-            await humanClick(page, finalBtn);
-            log('✅ 已提交');
-        } catch (err) {
-            log(`❌ 提交失败: ${err.message}`);
-            return false;
-        }
-    }
+    if (!await confirmQuizSubmission(page, log, locate)) return false;
 
     await page.waitForTimeout(3000);
     const failMsg = await checkFailDialog(page, log);

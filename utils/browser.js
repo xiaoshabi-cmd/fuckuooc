@@ -1,24 +1,41 @@
 const { chromium } = require('playwright');
-const { HEADLESS, SLOW_MO } = require('./config');
+const { HEADLESS, SLOW_MO, BROWSER_CHANNEL } = require('./config');
 
-async function launchBrowser() {
-    const browser = await chromium.launch({
-        headless: HEADLESS,
-        slowMo: SLOW_MO,
-        channel: 'chrome',
-        args: [
-            '--disable-blink-features=AutomationControlled',
-            '--disable-infobars',
-            '--start-maximized',
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--mute-audio'
-        ],
-        ignoreDefaultArgs: ['--enable-automation']
-    });
+const LAUNCH_ARGS = [
+    '--disable-blink-features=AutomationControlled',
+    '--disable-infobars',
+    '--start-maximized',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--mute-audio'
+];
 
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+// 自动回退顺序：先试本机 Chrome，再试 Edge，最后用 Playwright 内置 Chromium
+// null 表示不指定 channel，使用内置浏览器
+const AUTO_CHANNEL_CANDIDATES = ['chrome', 'msedge', null];
+
+function describeChannel(channel) {
+    if (channel === 'msedge') return 'Microsoft Edge';
+    if (channel === 'chrome') return 'Google Chrome';
+    if (!channel) return '内置 Chromium';
+    return channel;
+}
+
+// 用户显式配置则只试该通道（意图明确，失败就报错）；
+// 留空则按 Chrome -> Edge -> Chromium 自动回退
+function resolveChannelCandidates() {
+    const configured = String(BROWSER_CHANNEL || '').trim();
+    if (configured) {
+        return /^(default|auto)$/i.test(configured) ? AUTO_CHANNEL_CANDIDATES : [configured];
+    }
+    return AUTO_CHANNEL_CANDIDATES;
+}
+
+async function createContext(browser) {
     const context = await browser.newContext({
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        userAgent: USER_AGENT,
         viewport: null
     });
 
@@ -29,8 +46,42 @@ async function launchBrowser() {
         window.chrome = { runtime: {} };
     });
 
-    const page = await context.newPage();
-    return { browser, context, page };
+    return context;
+}
+
+async function launchBrowser() {
+    const candidates = resolveChannelCandidates();
+    const failures = [];
+
+    for (const channel of candidates) {
+        let browser = null;
+        try {
+            browser = await chromium.launch({
+                headless: HEADLESS,
+                slowMo: SLOW_MO,
+                ...(channel ? { channel } : {}),
+                args: LAUNCH_ARGS,
+                ignoreDefaultArgs: ['--enable-automation']
+            });
+
+            const context = await createContext(browser);
+            const page = await context.newPage();
+            return { browser, context, page };
+        } catch (err) {
+            failures.push(`${describeChannel(channel)}: ${err.message.split('\n')[0]}`);
+            console.log(`⚠️ 启动失败（${describeChannel(channel)}）: ${err.message.split('\n')[0]}`);
+            if (browser) {
+                await browser.close().catch(() => {});
+            }
+        }
+    }
+
+    throw new Error(
+        `所有浏览器通道都启动失败：\n  ${failures.join('\n  ')}\n`
+        + '请安装 Google Chrome 或 Microsoft Edge，'
+        + '或在 config.txt 中设置 BROWSER_CHANNEL=msedge / chrome，'
+        + '也可先执行 npx playwright install chromium 安装内置浏览器。'
+    );
 }
 
 // 在主页面或任意 iframe 中查找可见元素
@@ -46,7 +97,9 @@ async function locateInAnyFrame(page, selector) {
                 console.log(`🔎 在 Iframe (${frame.url()}) 中找到了 ${selector}`);
                 return fl.first();
             }
-        } catch {}
+        } catch {
+            // 跨域 frame 或已销毁，忽略
+        }
     }
     return null;
 }
@@ -76,11 +129,24 @@ async function handleCaptcha(page, locateFn, checkEnabledFn, maxRetries = 10, lo
     _log('🛡️ 处理智能验证...');
     while (maxRetries > 0) {
         const verifyBox = await locateFn('#aliyunCaptcha-checkbox-icon');
-        if (verifyBox) {
-            try {
-                await verifyBox.scrollIntoViewIfNeeded();
-                await humanClick(page, verifyBox);
-            } catch {}
+
+        if (!verifyBox) {
+            // 验证码可能延迟出现：先确认目标按钮是否已经可用，
+            // 可用即视为通过；否则等一轮再看，别急着判定成功。
+            if (await checkEnabledFn()) {
+                _log('✅ 无需验证码，已可提交');
+                return true;
+            }
+            await page.waitForTimeout(2000);
+            maxRetries--;
+            continue;
+        }
+
+        try {
+            await verifyBox.scrollIntoViewIfNeeded();
+            await humanClick(page, verifyBox);
+        } catch {
+            // 验证码元素消失或不可点击，下一轮重新定位
         }
 
         await page.waitForTimeout(2000);
@@ -93,7 +159,7 @@ async function handleCaptcha(page, locateFn, checkEnabledFn, maxRetries = 10, lo
         _log(`⚠️ 验证重试中... (剩余: ${maxRetries - 1})`);
         const failIcon = await locateFn('.aliyunCaptcha-checkbox-icon-fail, .aliyunCaptcha-refresh');
         if (failIcon) {
-            try { await humanClick(page, failIcon); } catch {}
+            try { await humanClick(page, failIcon); } catch { /* 刷新图标可能瞬时消失 */ }
         }
 
         await page.waitForTimeout(1000 + Math.random() * 1000);
@@ -102,4 +168,12 @@ async function handleCaptcha(page, locateFn, checkEnabledFn, maxRetries = 10, lo
     return false;
 }
 
-module.exports = { launchBrowser, locateInAnyFrame, humanClick, handleCaptcha };
+module.exports = {
+    launchBrowser,
+    locateInAnyFrame,
+    humanClick,
+    handleCaptcha,
+    // 供测试 / 诊断使用
+    resolveChannelCandidates,
+    describeChannel
+};
