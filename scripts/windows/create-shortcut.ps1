@@ -1,15 +1,15 @@
-# ============================================================ 
+﻿# ============================================================
 # FuckUOOC - 创建桌面快捷方式
 # 运行此脚本创建无CMD窗口启动的桌面快捷方式
 # ============================================================
 
 $ErrorActionPreference = "Stop"
 
-# 获取当前目录
-$currentDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+# 项目根目录
+$currentDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 # VBScript 启动器路径
-$vbsPath = Join-Path $currentDir "launch-hidden.vbs"
+$vbsPath = Join-Path $PSScriptRoot "launch-hidden.vbs"
 
 # 检查 VBScript 是否存在
 if (-not (Test-Path $vbsPath)) {

@@ -34,24 +34,32 @@ class VideoTracker {
         }
     }
 
+    beginSection(key, pending) {
+        this.section = key;
+        this.pending = pending;
+        this.finishedHere = new Set();
+        this.loadFailed = false;
+    }
+
     isWatched(src) {
+        if (this.pending) return this.finishedHere.has(normalizeUrl(src));
         return this.watched.has(normalizeUrl(src));
     }
 
-    async markCurrentWatched(page) {
-        const src = await getVideoSrc(page);
+    async markCurrentWatched(page, src) {
         if (!src) return;
         const normalized = normalizeUrl(src);
+        this.finishedHere?.add(normalized);
+        if (this.watched.has(normalized)) return;
         this.watched.add(normalized);
         fs.appendFileSync(path.join(DATA_DIR, `${this.courseId}.txt`), normalized + '\n', 'utf-8');
         this.log('✅ 记录已刷视频');
     }
 
     async findUnwatchedVideo(page) {
-        await page.waitForTimeout(3000);
-
         const currentSrc = await getVideoSrc(page);
-        if (currentSrc && !this.isWatched(currentSrc)) return true;
+        if (currentSrc && !this.isWatched(currentSrc) &&
+            !await page.locator('.basic.active.complete .icon-video').count()) return true;
 
         const iconCount = await page.evaluate(() => {
             const active = document.querySelector('.oneline.ng-binding.active') || document.querySelector('.oneline.active');
@@ -66,23 +74,35 @@ class VideoTracker {
         this.log(`   🔎 ${iconCount} 个视频图标，逐个检查...`);
 
         for (let i = 0; i < iconCount; i++) {
-            await page.evaluate((index) => {
+            const before = await getVideoSrc(page);
+            const clicked = await page.evaluate((index) => {
                 const active = document.querySelector('.oneline.ng-binding.active') || document.querySelector('.oneline.active');
                 if (!active) return;
                 const li = active.closest('li');
                 const icons = li.querySelectorAll('.icon-video');
                 if (icons?.[index]) {
                     const icon = icons[index];
+                    const block = icon.closest('.basic') || icon;
+                    if (block.classList.contains('complete') || (block.classList.contains('active') && document.querySelector('video')?.currentSrc)) return false;
                     try { icon.scrollIntoView({ block: 'center' }); } catch {}
-                    (icon.closest('.basic') || icon).click();
+                    block.click();
+                    return true;
                 }
             }, i);
 
+            if (!clicked) continue;
             try {
-                await page.locator('video').first().waitFor({ state: 'visible', timeout: 5000 });
-            } catch { continue; }
-
-            await page.waitForTimeout(3000);
+                await page.waitForFunction(old => {
+                    const video = document.querySelector('video');
+                    const src = video?.currentSrc || video?.src;
+                    return !!src && src !== old && video.readyState >= 1;
+                }, before, { timeout: 20000, polling: 150 });
+            } catch (err) {
+                if (err.name !== 'TimeoutError') throw err;
+                this.loadFailed = true;
+                this.log('视频加载超时，暂不记录完成');
+                continue;
+            }
             const src = await getVideoSrc(page);
             if (src && !this.isWatched(src)) {
                 this.log(`   ✅ 第 ${i + 1} 个视频是新的`);
@@ -92,12 +112,20 @@ class VideoTracker {
         return false;
     }
 
-    async playVideo(page) {
+    async playVideo(page, videoDebug = false) {
+        let lastProgress = Date.now();
+        let lastTime = -1;
         let quizCount = 0;
         const solvedQuizIds = new Set(); // 记录已破解的测验 ID，避免重复破解
 
         while (true) {
             if (await page.locator('#quizLayer').isVisible().catch(() => false)) {
+                if (videoDebug) {
+                    this.log('视频弹题，等待手动处理');
+                    await page.locator('#quizLayer').waitFor({ state: 'hidden', timeout: 0 });
+                    lastProgress = Date.now();
+                    continue;
+                }
                 // 通过 input name 属性识别当前测验
                 const quizId = await page.evaluate(() => {
                     const input = document.querySelector('#quizLayer input[name]');
@@ -115,24 +143,14 @@ class VideoTracker {
 
             const status = await page.evaluate(() => {
                 const v = document.querySelector('video');
-                if (!v) return { ended: true, reason: 'not_found' };
+                if (!v) return { missing: true };
 
                 v.muted = true;
-                if (v.paused) v.play().catch(() => {});
+                if (v.paused && !v.ended) v.play().catch(() => {});
                 if (v.playbackRate !== 2.0) v.playbackRate = 2.0;
 
-                const valid = v.duration > 0 && !isNaN(v.duration) && v.duration !== Infinity;
-                let ended = v.ended, reason = v.ended ? 'ended' : '';
-
-                if (!ended && valid) {
-                    const ratio = v.currentTime / v.duration;
-                    const remaining = v.duration - v.currentTime;
-                    if (ratio > 0.985) { ended = true; reason = `ratio_${ratio.toFixed(3)}`; }
-                    else if (remaining < 3) { ended = true; reason = `remaining_${remaining.toFixed(1)}`; }
-                }
-
                 return {
-                    ended, reason,
+                    ended: v.ended, reason: 'ended',
                     currentTime: v.currentTime,
                     duration: v.duration,
                     paused: v.paused,
@@ -140,13 +158,19 @@ class VideoTracker {
                 };
             });
 
+            if (status.missing) throw new Error('播放器已消失，未写入观看记录');
+            if (status.currentTime > lastTime) {
+                lastProgress = Date.now();
+                lastTime = status.currentTime;
+            } else if (Date.now() - lastProgress > 120000) {
+                throw new Error('播放停滞超过 120 秒，未写入观看记录');
+            }
             if (status.src && this.isWatched(status.src)) {
-                this.log('⚠️ 已看视频，跳过');
-                break;
+                return null;
             }
             if (status.ended) {
                 this.log(`✅ 视频结束 (${status.reason})`);
-                break;
+                return status.src;
             }
 
             const dur = isNaN(status.duration) ? '...' : status.duration.toFixed(1);

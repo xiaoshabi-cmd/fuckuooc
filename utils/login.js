@@ -1,6 +1,6 @@
 const {
     USERNAME,
-    PASSWORD,
+    PASSWORD, DATA_DIR,
     COURSE_CONCURRENCY,
     MAX_COURSES,
     COURSE_CENTER_URL,
@@ -8,9 +8,7 @@ const {
     ENABLE_DISCUSSION,
     ENABLE_HOMEWORK,
     DISCUSSION_INTERVAL_MS,
-    DISCUSSION_MAX_POSTS,
     DISCUSSION_SCAN_PAGES,
-    DISCUSSION_MAX_ROUNDS,
     HOMEWORK_MAX_TASKS
 } = require('./config');
 const { launchBrowser, locateInAnyFrame, humanClick, handleCaptcha } = require('./browser');
@@ -29,9 +27,7 @@ const DEFAULT_OPTIONS = {
     enableHomework: ENABLE_HOMEWORK,
     enableTaskWorker: ENABLE_DISCUSSION || ENABLE_HOMEWORK,
     discussionIntervalMs: DISCUSSION_INTERVAL_MS,
-    discussionMaxPosts: DISCUSSION_MAX_POSTS,
     discussionScanPages: DISCUSSION_SCAN_PAGES,
-    discussionMaxRounds: DISCUSSION_MAX_ROUNDS,
     homeworkMaxTasks: HOMEWORK_MAX_TASKS
 };
 
@@ -47,7 +43,7 @@ async function gotoCourseCenter(page, log = console.log) {
 }
 
 async function collectCourseIds(page) {
-    const buttons = page.locator('a.course-right-bottom-btn, a:has-text("继续学习"), a:has-text("开始学习"), a:has-text("查看课程")');
+    const buttons = page.locator('a[href]:visible').filter({ hasText: /^\s*(继续学习|开始学习)\s*$/ });
     try {
         await buttons.first().waitFor({ state: 'visible', timeout: 10000 });
     } catch (err) {
@@ -72,10 +68,10 @@ async function collectCourseIds(page) {
         try {
             courseName = await btn.evaluate(el => {
                 // 向上查找课程卡片容器
-                const container = el.closest('.course-item, .course-card, .course_box, [class*="course"]') || el.parentElement?.parentElement?.parentElement;
+                const container = el.closest('.course-item, .course-card, .course_box') || el.parentElement?.parentElement?.parentElement;
                 if (!container) return '';
                 // 尝试多种标题选择器
-                const titleEl = container.querySelector('.course-name, .course-title, .course_info h3, h3, h4, .name, .title')
+                const titleEl = container.querySelector('.course-info > :first-child, .course-name, .course-title, .course_info h3, h3, h4, .name, .title')
                     || container.querySelector('[class*="title"], [class*="name"]');
                 return titleEl ? (titleEl.innerText || '').trim() : '';
             }) || '';
@@ -158,7 +154,9 @@ async function run(runtimeOptions = {}) {
 
     const onStats = options.onStats || (() => {});
 
-    const { browser, context, page } = await launchBrowser();
+    const manual = !PASSWORD || options.loginOnly;
+    if (manual && !/^1\d{10}$/.test(USERNAME)) throw new Error('请先在 config.txt 中填写 USERNAME 手机号');
+    const { browser, context, page } = await launchBrowser(manual ? { headless: false } : {});
 
     // 跟踪浏览器断开状态
     let browserDisconnected = false;
@@ -168,7 +166,12 @@ async function run(runtimeOptions = {}) {
 
     try {
         try {
-            await login(page);
+            if (manual) {
+                await require('./session').smsLogin(page, DATA_DIR, signal, options.loginOnly);
+                if (options.loginOnly) return;
+            } else {
+                await login(page);
+            }
         } catch (loginErr) {
             if (browserDisconnected) {
                 console.log('浏览器已关闭，任务停止');
@@ -250,14 +253,20 @@ async function run(runtimeOptions = {}) {
                 }
 
                 try {
-                    const oldLearnUrl = `http://www.uooc.net.cn/home/learn/index#/${courseId}/go`;
+                    const oldLearnUrl = `https://www.uooc.net.cn/home/learn/index#/${courseId}/go`;
                     log(`打开老界面学习页: ${oldLearnUrl}`);
                     await learnPage.goto(oldLearnUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
                     await learnPage.waitForTimeout(5000);
 
                     if (browserDisconnected) return;
 
-                    await learnCourse(learnPage, courseId, log, options);
+                    const unresolved = await learnCourse(learnPage, courseId, log, options);
+                    if (aborted()) return;
+                    if (unresolved.length) {
+                        log('目录遍历结束，待处理 ' + unresolved.length + ' 项，详见 pending-' + courseId + '.json');
+                        onStats({ failedCourses: ++failedCount });
+                        return;
+                    }
                     log('课程完成');
                     completedCount++;
                     onStats({ completedCourses: completedCount });

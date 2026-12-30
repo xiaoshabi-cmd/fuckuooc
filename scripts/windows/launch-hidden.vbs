@@ -10,7 +10,7 @@ Dim scriptDir
 scriptDir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
 
 ' 切换到应用目录
-WshShell.CurrentDirectory = scriptDir
+WshShell.CurrentDirectory = CreateObject("Scripting.FileSystemObject").GetAbsolutePathName(scriptDir & "\..\..")
 
 ' 隐藏窗口启动 Electron (0 = 隐藏窗口)
 WshShell.Run "npx electron . --hidden", 0, False

@@ -1,360 +1,138 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { DATA_DIR } = require('./config');
 const { VideoTracker } = require('./video');
 const { processQuizQuestions, clickQuizTaskIfAvailable } = require('./quiz');
-const {
-    clickDiscussionTaskIfAvailable,
-    handleLearningDiscussionTask,
-    isDiscussionTask
-} = require('./discussion');
+const { clickDiscussionTaskIfAvailable, handleLearningDiscussionTask, isDiscussionTask } = require('./discussion');
 
-async function initSectionList(page) {
-    await page.evaluate(() => {
-        const items = Array.from(document.querySelectorAll('.oneline')).filter(el => el.offsetParent !== null);
-        window.__uoocSectionList = items;
-        let idx = items.findIndex(el => el.classList.contains('active') || el.closest('.active'));
-        if (idx < 0) idx = 0;
-        window.__uoocSectionIndex = idx;
-    });
-}
-
-async function goToNextSection(page) {
-    return page.evaluate(() => {
-        const items = Array.from(document.querySelectorAll('.oneline')).filter(el => el.offsetParent !== null);
-        const idx = items.findIndex(el =>
-            el.classList.contains('active') ||
-            el.closest('.active') ||
-            (el.closest('li')?.classList.contains('active'))
-        );
-        if (idx === -1 || idx >= items.length - 1) return false;
-        const next = items[idx + 1];
-        try {
-            next.scrollIntoView({ block: 'center' });
-        } catch {}
-        next.click();
-        return true;
-    });
-}
-
-async function goToNextUncompleted(page) {
-    return page.evaluate(() => {
-        const chapters = Array.from(document.querySelectorAll('.catalogItem'));
-        let curIdx = chapters.findIndex(chapter => {
+// Angular 只渲染已展开的子树。每次重新读目录，以路由去重，不能保存 DOM 下标。
+async function nextSection(page, seen) {
+    const item = await page.evaluate(keys => {
+        const visited = new Set(keys);
+        const chapters = [...document.querySelectorAll('.catalogItem')];
+        if (!chapters.length) throw new Error('课程目录尚未加载');
+        for (const chapter of chapters) {
             const header = chapter.querySelector('.basic.chapter');
-            return header && header.classList.contains('active');
-        });
-        if (curIdx === -1) {
-            curIdx = chapters.findIndex(chapter => chapter.querySelector('.oneline.active, .basic.active'));
-        }
-
-        if (curIdx >= 0) {
-            const curChapter = chapters[curIdx];
-            const activeEl = curChapter.querySelector('.oneline.active');
-            const activeLi = activeEl ? activeEl.closest('li') : null;
-            const uncompleted = curChapter.querySelectorAll('.basic.uncomplete');
-            for (const block of uncompleted) {
-                if (block.classList.contains('chapter')) continue;
-                if (block.classList.contains('active')) continue;
-                const li = block.closest('li');
-                if (li && li === activeLi) continue;
-                const label = block.querySelector('.oneline') || block;
-                try {
-                    label.scrollIntoView({ block: 'center' });
-                } catch {}
-                label.click();
-                return true;
+            if (!header || header.classList.contains('complete')) continue;
+            for (const block of chapter.querySelectorAll('.basic')) {
+                const label = block.querySelector(':scope > .oneline');
+                if (!label || !label.getClientRects().length || block.classList.contains('complete')) continue;
+                const key = block.getAttribute('href') || block.parentElement.id;
+                if (!key || visited.has(key)) continue;
+                const title = label.innerText.trim();
+                const expanded = [...block.parentElement.querySelectorAll('.basic > .oneline')]
+                    .some(other => other !== label && other.getClientRects().length);
+                const active = label.classList.contains('active') || block.classList.contains('active');
+                if (!expanded && !active) block.click();
+                return { key, title, chapter: block === header, expanded, active };
             }
         }
-
-        for (let index = curIdx + 1; index < chapters.length; index++) {
-            const header = chapters[index].querySelector('.basic.chapter');
-            if (header && header.classList.contains('uncomplete')) {
-                const label = chapters[index].querySelector('.oneline');
-                if (label) {
-                    try {
-                        label.scrollIntoView({ block: 'center' });
-                    } catch {}
-                    label.click();
-                    return true;
-                }
-            }
-        }
-
-        for (let index = 0; index < curIdx; index++) {
-            const header = chapters[index].querySelector('.basic.chapter');
-            if (header && header.classList.contains('uncomplete')) {
-                const label = chapters[index].querySelector('.oneline');
-                if (label) {
-                    try {
-                        label.scrollIntoView({ block: 'center' });
-                    } catch {}
-                    label.click();
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    });
+        return null;
+    }, [...seen]);
+    if (item) seen.add(item.key);
+    return item;
 }
 
-async function goToPrevUncompleted(page) {
-    return page.evaluate(() => {
-        const chapters = Array.from(document.querySelectorAll('.catalogItem'));
-        let curIdx = chapters.findIndex(chapter => {
-            const header = chapter.querySelector('.basic.chapter');
-            return header && header.classList.contains('active');
-        });
-        if (curIdx === -1) {
-            curIdx = chapters.findIndex(chapter => chapter.querySelector('.oneline.active, .basic.active'));
-        }
-        for (let index = curIdx - 1; index >= 0; index--) {
-            const header = chapters[index].querySelector('.basic.chapter');
-            if (header && header.classList.contains('uncomplete')) {
-                const label = chapters[index].querySelector('.oneline');
-                if (label) {
-                    try {
-                        label.scrollIntoView({ block: 'center' });
-                    } catch {}
-                    label.click();
-                    return true;
-                }
-            }
-        }
-        return false;
-    });
+async function readSection(page, item) {
+    return page.evaluate(key => {
+        const block = [...document.querySelectorAll('.catalogItem .basic')].find(el =>
+            (el.getAttribute('href') || el.parentElement.id) === key && el.querySelector(':scope > .oneline'));
+        if (!block) return null;
+        const root = block.parentElement;
+        const children = [...root.querySelectorAll('.basic > .oneline')].filter(el => el.getClientRects().length).length > 1;
+        const locked = /闯关模式|请先完成之前/.test(root.innerText);
+        const active = block.matches('.active') || !!block.querySelector('.oneline.active');
+        const resources = [...root.querySelectorAll('.icon-video,.tag-source-name')].filter(el => el.getClientRects().length).length;
+        const quiz = [...root.querySelectorAll('.basic:not(.complete) .tag-source-name')].some(el => el.getClientRects().length && /测验|测试|quiz/i.test(el.innerText));
+        return { children, locked, active, resources, quiz, pending: block.classList.contains('uncomplete') };
+    }, item.key);
 }
 
-async function goToNextPending(page, log) {
-    if (await goToNextSection(page)) return true;
-    if (await goToNextUncompleted(page)) {
-        log('⏭️ 跳转到其他未完成章节...');
-        return true;
+async function waitForSection(page, item) {
+    for (let i = 0; i < 32; i++) {
+        const state = await readSection(page, item);
+        if (state && (state.children || state.locked ||
+            (!item.chapter && state.active && (state.resources || i >= 12)))) return state;
+        await page.waitForTimeout(250);
     }
-    return false;
+    throw new Error('目录或小节加载超时');
+}
+
+async function handleQuiz(page, courseId, log, options) {
+    if (options.videoDebug) return '视频调试模式，测验待处理';
+    const opened = await clickQuizTaskIfAvailable(page);
+    if (!opened && !await page.locator('.queContainer:visible').count()) return '未找到可用测验入口';
+    const passed = await processQuizQuestions(page, log, courseId);
+    if (!passed) return '测验未确认通过，请人工检查';
+    const ok = page.locator('.layui-layer-btn0:visible').first();
+    if (await ok.count()) await ok.click({ timeout: 3000 });
+    return null;
+}
+
+async function scanCourse(page, tracker, log, options, visitQuiz, report) {
+    const seen = new Set();
+    const pending = [];
+    const defer = (item, reason) => {
+        pending.push({ key: item.key, title: item.title, reason });
+        log('待处理 ' + item.title + ' — ' + reason);
+        report(pending);
+    };
+    await page.waitForSelector('.catalogItem .basic.chapter > .oneline', { timeout: 20000 });
+    while (!options.signal?.aborted) {
+        const item = await nextSection(page, seen);
+        if (!item) break;
+        log('检查 ' + item.title);
+        try {
+            const state = await waitForSection(page, item);
+            if (state.children) continue;
+            if (state.locked) { defer(item, '闯关锁定，请先完成前置任务'); continue; }
+            if (item.chapter) { defer(item, '章节未展开'); continue; }
+            if (!state.active) throw new Error('小节未激活');
+            tracker.beginSection(item.key, state.pending);
+            let played = false;
+            while (!options.signal?.aborted && await tracker.findUnwatchedVideo(page)) {
+                const src = await tracker.playVideo(page, options.videoDebug);
+                if (!src) throw new Error('未确认视频播放结束');
+                await tracker.markCurrentWatched(page, src);
+                played = true;
+                await page.waitForTimeout(1000);
+            }
+            if (options.signal?.aborted) break;
+            if (tracker.loadFailed) defer(item, '部分视频加载超时');
+            const quiz = /测验|测试|quiz/i.test(item.title) || state.quiz;
+            if (quiz) {
+                const reason = await visitQuiz(item);
+                if (reason) defer(item, reason);
+                continue;
+            }
+            if (options.enableDiscussion && !options.enableTaskWorker &&
+                (await isDiscussionTask(page) || await clickDiscussionTaskIfAvailable(page))) {
+                await handleLearningDiscussionTask(page, tracker.courseId, log, options);
+                continue;
+            }
+            if (state.pending && !tracker.loadFailed && (await readSection(page, item))?.pending) {
+                defer(item, played ? '视频已播放，官网尚未确认完成' : '官网仍标记未完成');
+            }
+        } catch (err) {
+            if (page.isClosed() || options.signal?.aborted) throw err;
+            defer(item, String(err.message).split('\n')[0].slice(0,180));
+        }
+    }
+    if (!seen.size && await page.locator('.chapter.uncomplete').count()) throw new Error('目录异常，无法定位未完成章节');
+    const remaining = await page.locator('.catalogItem .basic.chapter.uncomplete > .oneline').allInnerTexts();
+    if (!pending.length && !options.signal?.aborted) {
+        for (const title of remaining) defer({ title: title.trim(), key: title.trim() }, '官网仍显示章节未完成');
+    }
+    report(pending);
+    return pending;
 }
 
 async function learnCourse(page, courseId, log, options = {}) {
     const tracker = new VideoTracker(courseId, log);
-    const allowInlineDiscussion = options.enableDiscussion && !options.enableTaskWorker;
-
-    log('🎬 开始自动学习...');
-    await initSectionList(page);
-
-    let quizRetries = 0;
-    const maxQuizRetries = 3;
-    let gatelockRetries = 0;
-    const maxGatelockRetries = 10;
-
-    while (true) {
-        await page.waitForTimeout(3000);
-
-        const quizPassed = await page.evaluate(() => {
-            const dialogs = document.querySelectorAll('.layui-layer-content');
-            for (const dialog of dialogs) {
-                if ((dialog.innerText || '').includes('测验通过')) return true;
-            }
-            return false;
-        });
-
-        if (quizPassed) {
-            log('✅ 检测到测验已通过');
-            try {
-                const okBtn = page.locator('.layui-layer-btn0');
-                if (await okBtn.count() > 0) await okBtn.first().click();
-            } catch {}
-            await page.waitForTimeout(1000);
-            quizRetries = 0;
-            if (!await goToNextPending(page, log)) {
-                log('🏁 已完成所有章节');
-                break;
-            }
-            continue;
-        }
-
-        if (await isDiscussionTask(page)) {
-            if (allowInlineDiscussion) {
-                log('💬 检测到当前为讨论任务');
-                const handled = await handleLearningDiscussionTask(page, courseId, log, options);
-                if (!handled) {
-                    log('⚠️ 当前讨论任务处理失败，尝试跳到下一节');
-                }
-            } else {
-                log('💬 当前为讨论任务，已交给评论/作业窗口处理，跳过本节');
-            }
-            await page.waitForTimeout(1000);
-            if (!await goToNextPending(page, log)) {
-                log('🏁 已完成所有章节');
-                break;
-            }
-            continue;
-        }
-
-        const isQuiz = await page.evaluate(() => {
-            if (document.querySelector('video')) return false;
-            const active = document.querySelector('.oneline.active') || document.querySelector('.oneline.ng-binding.active');
-            if (active) {
-                const text = (active.innerText || '').trim();
-                if (text.includes('测验') || text.includes('测试')) return true;
-            }
-            const bodyText = document.body.innerText || '';
-            return bodyText.includes('提交试卷') || bodyText.includes('开始测验') || bodyText.includes('重新测验');
-        });
-
-        if (isQuiz) {
-            if (quizRetries >= maxQuizRetries) {
-                log('⚠️ 测验重试次数已达上限，跳过本节');
-                quizRetries = 0;
-                if (!await goToNextPending(page, log)) {
-                    log('🏁 已完成所有章节');
-                    break;
-                }
-                continue;
-            }
-            quizRetries++;
-            await page.evaluate(() => {
-                for (const block of document.querySelectorAll('.basic')) {
-                    const tag = block.querySelector('.tag-source-name');
-                    if (!tag) continue;
-                    const text = (tag.innerText || '').trim();
-                    if (text.includes('测验') || text.includes('测试')) {
-                        try {
-                            block.scrollIntoView({ block: 'center' });
-                        } catch {}
-                        block.click();
-                        return;
-                    }
-                }
-            });
-            await processQuizQuestions(page, log, courseId);
-            log('⏭️ 测验处理完毕');
-        }
-
-        if (await tracker.findUnwatchedVideo(page)) {
-            quizRetries = 0;
-            gatelockRetries = 0;
-            log('📺 播放未看视频...');
-            await tracker.playVideo(page);
-            await tracker.markCurrentWatched(page);
-            await page.waitForTimeout(3000);
-            continue;
-        }
-
-        const skipReason = await page.evaluate(() => {
-            const hint = document.querySelector('.unfoldInfo');
-            if (hint) {
-                const text = hint.innerText || '';
-                if (text.includes('点击下方继续学习')) return 'empty';
-                if (text.includes('闯关模式') || text.includes('请先完成之前')) return 'gatelock';
-            }
-            return null;
-        });
-
-        if (skipReason === 'empty') {
-            log('⏭️ 空子节点，跳过...');
-            quizRetries = 0;
-            if (!await goToNextPending(page, log)) {
-                log('🏁 已完成所有章节');
-                break;
-            }
-            continue;
-        }
-
-        if (skipReason === 'gatelock') {
-            gatelockRetries++;
-            if (gatelockRetries > maxGatelockRetries) {
-                log('⚠️ 闯关模式回退次数已达上限，跳过本节');
-                gatelockRetries = 0;
-                if (!await goToNextPending(page, log)) {
-                    log('🏁 已完成所有章节');
-                    break;
-                }
-                continue;
-            }
-            log(`🔁 闯关模式锁定，回找未完成章节 (${gatelockRetries}/${maxGatelockRetries})...`);
-            quizRetries = 0;
-            if (!await goToPrevUncompleted(page)) {
-                log('⚠️ 未找到前置未完成章节，尝试跳过');
-                gatelockRetries = 0;
-                if (!await goToNextPending(page, log)) {
-                    log('🏁 已完成所有章节');
-                    break;
-                }
-            }
-            continue;
-        }
-
-        if (allowInlineDiscussion && await clickDiscussionTaskIfAvailable(page)) {
-            log('💬 处理讨论任务...');
-            await handleLearningDiscussionTask(page, courseId, log, options);
-            await page.waitForTimeout(1000);
-            if (!await goToNextPending(page, log)) {
-                log('🏁 已完成所有章节');
-                break;
-            }
-            continue;
-        }
-
-        if (await clickQuizTaskIfAvailable(page)) {
-            log('📝 处理测验任务...');
-            await processQuizQuestions(page, log, courseId);
-            continue;
-        }
-
-        // 检测非交互内容（附件、文本、文档等），自动跳过
-        const isNonInteractive = await page.evaluate(() => {
-            const active = document.querySelector('.oneline.active') || document.querySelector('.basic.active');
-            if (!active) return null;
-            const text = (active.innerText || '').trim().toLowerCase();
-
-            // 检查附件类型
-            const hasAttachment = document.querySelector('.attachment-list, .file-list, .download-list, [class*="attachment"], [class*="download"]') !== null;
-            // 检查文档/PDF/文本阅读器
-            const hasDocViewer = document.querySelector('.doc-viewer, .pdf-viewer, .text-viewer, [class*="viewer"], iframe[src*="pdf"], iframe[src*="doc"]') !== null;
-            // 检查纯文本/富文本内容（没有视频和测验，但有大量文本）
-            const hasTextContent = document.querySelector('.course-content, .rich-text, .article-content, .content-body, [class*="content-area"]') !== null;
-            const noVideo = !document.querySelector('video');
-            const noQuizBtn = !document.querySelector('[class*="quiz"], [class*="test"], [class*="exam"]');
-
-            // 检查资源链接（PPT、Word、PDF等文件链接）
-            const hasResourceLinks = document.querySelector('a[href$=".pdf"], a[href$=".doc"], a[href$=".docx"], a[href$=".ppt"], a[href$=".pptx"], a[href$=".xls"], a[href$=".xlsx"]') !== null;
-
-            // 判断为附件或资源类型
-            if (hasAttachment || hasResourceLinks) return 'attachment';
-            // 判断为文档查看器
-            if (hasDocViewer && noVideo) return 'document';
-            // 判断为纯文本内容（无视频无测验的文本页面）
-            if (hasTextContent && noVideo && noQuizBtn) {
-                // 进一步确认：检查标题是否包含附件/资料/文档等关键词
-                const sectionTitle = text;
-                if (sectionTitle.includes('附件') || sectionTitle.includes('资料') ||
-                    sectionTitle.includes('文档') || sectionTitle.includes('阅读') ||
-                    sectionTitle.includes('材料') || sectionTitle.includes('参考') ||
-                    sectionTitle.includes('附件') || sectionTitle.includes('resource')) {
-                    return 'text_resource';
-                }
-            }
-
-            return null;
-        });
-
-        if (isNonInteractive) {
-            const typeNames = { attachment: '附件', document: '文档', text_resource: '文本资料' };
-            log(`⏭️ 检测到${typeNames[isNonInteractive] || '非交互内容'}，自动跳过...`);
-            quizRetries = 0;
-            if (!await goToNextPending(page, log)) {
-                log('🏁 已完成所有章节');
-                break;
-            }
-            continue;
-        }
-
-        // 兜底：进入下一节（带防重复机制）
-        quizRetries = 0;
-        log('⏭️ 进入下一节...');
-        if (!await goToNextPending(page, log)) {
-            log('🏁 已完成所有章节');
-            break;
-        }
-    }
+    const file = path.join(DATA_DIR, 'pending-' + courseId + '.json');
+    return scanCourse(page, tracker, log, options,
+        () => handleQuiz(page, courseId, log, options),
+        pending => fs.writeFileSync(file, JSON.stringify(pending, null, 2), 'utf8'));
 }
 
-module.exports = { learnCourse };
+module.exports = { learnCourse, nextSection, waitForSection, scanCourse };

@@ -11,9 +11,11 @@
     "start": "node start.js",
     "gui": "electron .",
     "dev": "electron . --dev",
-    "shortcut": "powershell -ExecutionPolicy Bypass -File create-shortcut.ps1",
+    "shortcut": "powershell -ExecutionPolicy Bypass -File scripts/windows/create-shortcut.ps1",
     "check": "node scripts/check.js",
     "test": "node test/run.js",
+    "test:discussion": "node test/discussion.test.js",
+    "discussion:preview": "node start.js --discussion-preview",
     "doctor": "node scripts/doctor.js",
     "verify": "npm run check && npm test",
     "build": "electron-builder",
@@ -28,6 +30,7 @@
     "files": [
       "electron/**/*",
       "utils/**/*",
+      "config/config.txt.example",
       "start.js",
       "package.json"
     ],

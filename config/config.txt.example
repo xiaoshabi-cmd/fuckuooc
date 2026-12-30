@@ -1,21 +1,26 @@
 # ============================================================
 # FuckUOOC 配置模板
-# 用法：复制为 config.txt 后填写。config.txt 已被 .gitignore 忽略，
+# 用法：复制到项目根目录并命名为 config.txt 后填写。config.txt 已被 .gitignore 忽略，
 #       永远不会被提交。GUI 首次启动也会自动从本模板生成。
 # ============================================================
 
 # ---- UOOC 账号 ----
 USERNAME=你的手机号
-PASSWORD=你的密码
+# 留空使用验证码登录，首次登录后复用本机会话
+PASSWORD=
 
 # ---- 大模型 ----
 API_KEY=
 
 # 默认模型（答题用）
-MODEL=deepseek-chat
+MODEL=deepseek-flash
 
-# 重试模型（答错后重做用，通常换更强的模型）
-RETRY_MODEL=deepseek-reasoner
+# 重试模型留空时不自动重做章节测验
+RETRY_MODEL=
+# 图片模型留空时 DeepSeek 官方使用 deepseek-flash，其他端点使用 MODEL
+VISION_MODEL=deepseek-flash
+# 设为 false 可关闭章节测验图片输入
+VISION_SUPPORTED=
 
 # API 地址，必须是完整的 chat/completions 端点
 # DeepSeek 官方：https://api.deepseek.com/chat/completions
@@ -36,10 +41,10 @@ ENABLE_DISCUSSION=false
 ENABLE_HOMEWORK=false
 
 # ---- 评论设置 ----
+# 每成功回复一次即刷新成绩，达到讨论满分后停止。
+# 先运行 npm run discussion:preview 只读检查；启用自动评论会公开回复。
 DISCUSSION_INTERVAL_MS=65000
-DISCUSSION_MAX_POSTS=3
 DISCUSSION_SCAN_PAGES=1
-DISCUSSION_MAX_ROUNDS=5
 
 # ---- 作业设置 ----
 HOMEWORK_MAX_TASKS=0

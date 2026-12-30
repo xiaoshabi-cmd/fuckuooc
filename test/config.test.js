@@ -84,7 +84,7 @@ test('detectProvider：按域名识别供应商', () => {
 test('resolveCapabilities：显式配置覆盖供应商推断', () => {
     const deepseek = detectProvider('https://api.deepseek.com/chat/completions');
 
-    assert.equal(resolveCapabilities(deepseek, {}).vision, false);
+    assert.equal(resolveCapabilities(deepseek, {}).vision, true);
     assert.equal(resolveCapabilities(deepseek, { VISION_SUPPORTED: 'true' }).vision, true);
     assert.equal(resolveCapabilities(deepseek, { VISION_SUPPORTED: 'false' }).vision, false);
 
@@ -107,9 +107,9 @@ test('maskSecret：保留首尾便于辨认', () => {
 
 test('validateConfig：缺必填项报错', () => {
     const result = validateConfig({});
-    assert.equal(result.errors.length, 3);
+    assert.equal(result.errors.length, 2);
     assert.ok(result.errors.some(item => item.includes('USERNAME')));
-    assert.ok(result.errors.some(item => item.includes('PASSWORD')));
+    assert.ok(!result.errors.some(item => item.includes('PASSWORD')));
     assert.ok(result.errors.some(item => item.includes('API_KEY')));
 });
 
@@ -119,7 +119,7 @@ test('validateConfig：DeepSeek 官方 + 非官方模型名给出警告', () => 
         PASSWORD: 'p',
         API_KEY: 'k',
         BASE_URL: 'https://api.deepseek.com/chat/completions',
-        MODEL: 'deepseek-v4-pro'
+        MODEL: 'unknown-test-model'
     });
 
     assert.equal(result.errors.length, 0);
@@ -146,4 +146,15 @@ test('parseBoolean / parseInteger：容错解析', () => {
     assert.equal(parseInteger('42'), 42);
     assert.equal(parseInteger('abc', 7), 7);
     assert.equal(parseInteger('', 3), 3);
+});
+
+test('模型配置：空重试模型优先于环境变量，模板默认不开启重做', () => {
+    const { resolveRetryModel, EXAMPLE_CONFIG_PATH } = require('../utils/config');
+    const template = parseIni(require('node:fs').readFileSync(EXAMPLE_CONFIG_PATH, 'utf8'));
+    assert.equal(template.MODEL, 'deepseek-flash');
+    assert.equal(template.VISION_MODEL, 'deepseek-flash');
+    assert.equal(template.RETRY_MODEL, '');
+    assert.equal(resolveRetryModel(template, { LLM_RETRY_MODEL: 'old' }), '');
+    assert.equal(resolveRetryModel({}, {}), '');
+    assert.equal(resolveRetryModel({ RETRY_MODEL: ' custom ' }, {}), 'custom');
 });

@@ -9,12 +9,14 @@ const {
 } = require('./task_page');
 
 async function getCourseProgress(page, courseId) {
-    await safeTaskNavigate(page, `http://www.uooc.net.cn/home/course/${courseId}#/result`, {
+    await safeTaskNavigate(page, `https://www.uooc.net.cn/home/course/${courseId}#/result`, {
         waitUntil: 'domcontentloaded',
         timeout: 60000,
         settleMs: 2500
     });
-    return fetchJson(page, `http://www.uooc.net.cn/home/course/progress?cid=${courseId}`);
+    const result = await fetchJson(page, `https://www.uooc.net.cn/home/course/progress?cid=${courseId}`);
+    if (!result?.data || (result.code != null && Number(result.code) !== 1)) throw new Error("课程进度接口异常");
+    return result;
 }
 
 function parseNumber(value, fallback = 0) {
@@ -26,7 +28,7 @@ function getDiscussionSnapshot(progress) {
     const data = progress?.data || progress || {};
     return {
         weight: parseNumber(data.discuz, 0),
-        score: parseNumber(data.discuss_score, 0),
+        score: parseNumber(data.discuss_score, NaN),
         avgScore: parseNumber(data.discuss_avg_score, 0),
         count: parseNumber(data.discuss_cnt ?? (parseNumber(data.discuss_publish_cnt, 0) + parseNumber(data.discuss_reply_cnt, 0)), 0),
         publishCount: parseNumber(data.discuss_publish_cnt, 0),
@@ -46,7 +48,7 @@ function getHomeworkSnapshot(progress) {
 
 function discussionNeedMore(snapshot) {
     if (snapshot.weight <= 0) return false;
-    return snapshot.score + 0.001 < snapshot.weight;
+    return Number.isFinite(snapshot.score) && snapshot.score >= 0 && snapshot.score < snapshot.weight;
 }
 
 function createTaskLogger(options, index, total, courseId) {
@@ -79,6 +81,7 @@ async function runCourseTaskWorker(context, courseIds, options = {}) {
 
     try {
         for (let index = 0; index < courseIds.length; index++) {
+            if (options.signal?.aborted) break;
             const courseId = courseIds[index];
             const log = createTaskLogger(options, index, courseIds.length, courseId);
 
@@ -136,9 +139,11 @@ async function runCourseTaskWorker(context, courseIds, options = {}) {
 
             if (options.enableDiscussion) {
                 let rounds = 0;
+                const discussionRun = { attempted: new Set(), failures: 0, halt: false };
                 let skipCurrentCourse = false;
 
-                while (discussionNeedMore(discussion)) {
+                if (discussion.weight <= 0) log('本课讨论无计分要求，跳过');
+                while (discussionNeedMore(discussion) && !options.signal?.aborted && !discussionRun.halt) {
                     if (!isPageUsable(page)) {
                         markPageClosedSkip(log, courseId, 'discussion before round');
                         page = null;
@@ -149,7 +154,9 @@ async function runCourseTaskWorker(context, courseIds, options = {}) {
                     rounds++;
                     log(`[task-worker] discussion round ${rounds}, current ${discussion.score}/${discussion.weight}, count ${discussion.count}`);
 
-                    const sent = await runCourseDiscussionAutomation(page, courseId, log, options).catch(err => {
+                    const sent = await runCourseDiscussionAutomation(page, courseId, log, {
+                        ...options, discussionRun
+                    }).catch(err => {
                         log(`[task-worker] discussion workflow failed: ${err.message}`);
                         return 0;
                     });
@@ -161,8 +168,9 @@ async function runCourseTaskWorker(context, courseIds, options = {}) {
                         break;
                     }
 
+                    if (options.discussionPreview || discussionRun.halt || options.signal?.aborted) break;
                     if (sent <= 0) {
-                        log('[task-worker] no new discussion targets, finish current course discussion');
+                        log('本轮没有可确认的新回复，暂停本课讨论，成绩尚未达标');
                         break;
                     }
 
@@ -173,16 +181,18 @@ async function runCourseTaskWorker(context, courseIds, options = {}) {
                         break;
                     }
 
+                    if (nextProgress === progress) { log('无法确认最新进度，暂停回复'); break; }
                     progress = nextProgress;
                     discussion = getDiscussionSnapshot(progress);
                     log(`[task-worker] discussion after round: ${discussion.score}/${discussion.weight}, count ${discussion.count}`);
 
-                    if (rounds >= (options.discussionMaxRounds || 5)) {
-                        log('[task-worker] discussion rounds reached limit, move to next course');
-                        break;
-                    }
                 }
 
+                if (discussion.weight > 0 && discussion.score >= discussion.weight) {
+                    log('讨论已达满分，停止本课回复');
+                } else if (discussion.weight > 0 && !discussionNeedMore(discussion)) {
+                    log('讨论成绩无效，暂停回复');
+                }
                 if (skipCurrentCourse) {
                     continue;
                 }

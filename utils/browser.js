@@ -49,7 +49,7 @@ async function createContext(browser) {
     return context;
 }
 
-async function launchBrowser() {
+async function launchBrowser({ headless = HEADLESS } = {}) {
     const candidates = resolveChannelCandidates();
     const failures = [];
 
@@ -57,7 +57,7 @@ async function launchBrowser() {
         let browser = null;
         try {
             browser = await chromium.launch({
-                headless: HEADLESS,
+                headless,
                 slowMo: SLOW_MO,
                 ...(channel ? { channel } : {}),
                 args: LAUNCH_ARGS,

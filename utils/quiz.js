@@ -1,13 +1,14 @@
-const path = require('path');
-const { DATA_DIR, RETRY_MODEL } = require('./config');
+const { RETRY_MODEL, CAPABILITIES } = require('./config');
 const { locateInAnyFrame, humanClick, handleCaptcha } = require('./browser');
-const { getAnswersFromImage, getTextAnswersFromImage } = require('./module');
+const { getChoiceAnswersFromText, getSubjectiveAnswers, getAnswersFromImage, getTextAnswersFromImage } = require('./module');
 
 async function clickQuizTaskIfAvailable(page) {
     return page.evaluate(() => {
-        for (const block of document.querySelectorAll('.basic')) {
+        const scope = document.querySelector('.oneline.active')?.closest('li') || document;
+        for (const block of scope.querySelectorAll('.basic')) {
+            if (!block.getClientRects().length) continue;
             if (block.classList.contains('complete') || block.dataset.quizHandled === '1') continue;
-            const tag = block.querySelector('.tag-source-name');
+            const tag = block.querySelector(':scope > .tag-source-name') || [...block.querySelectorAll('.tag-source-name')].find(el => el.closest('.basic') === block);
             if (!tag) continue;
             const label = tag.innerText.trim().replace(/\s+/g, '');
             if (!label.includes('测验') && !label.includes('测试') && !label.toLowerCase().includes('quiz')) continue;
@@ -23,7 +24,6 @@ async function clickQuizTaskIfAvailable(page) {
 }
 
 async function processQuizQuestions(page, log, courseId) {
-    const screenshotPath = path.join(DATA_DIR, `image_${courseId}.png`);
 
     log('🧠 开始处理测验...');
     await page.waitForTimeout(5000);
@@ -32,12 +32,12 @@ async function processQuizQuestions(page, log, courseId) {
     const submitPaperBtn = await locate('button:has-text("提交试卷")');
     if (!submitPaperBtn) {
         log('⚠️ 未找到 [提交试卷]，跳过');
-        return;
+        return false;
     }
     log('✅ 发现 [提交试卷]，开始做题...');
 
     let quizPassed = false;
-    const maxAttempts = 2;
+    const maxAttempts = RETRY_MODEL ? 2 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const isRetry = attempt > 0;
@@ -58,48 +58,42 @@ async function processQuizQuestions(page, log, courseId) {
         }
         if (questions.length === 0) {
             log('⚠️ 未找到题目');
-            await page.screenshot({ path: `debug_quiz_fail_${courseId}.png` });
-            break;
+            return false;
         }
 
         log(`   共 ${questions.length} 道题`);
 
-        if (!isRetry) {
-            const hasExistingAnswers = await hasAnyExistingAnswer(questions);
-            if (hasExistingAnswers) {
-                log(`⚠️ 检测到已有作答痕迹，先清空后用 ${RETRY_MODEL} 重做`);
-                await clearAllSelections(page, log);
-                await page.waitForTimeout(1000);
-                modelOptions = { model: RETRY_MODEL, reasoningEffort: 'high' };
-            }
-        }
-
+        const unresolved = [];
         for (let index = 0; index < questions.length; index++) {
             const question = questions[index];
             log(`   📝 第 ${index + 1}/${questions.length} 题`);
 
             try {
-                await Promise.race([
-                    answerOneQuestion(question, page, log, screenshotPath, modelOptions),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('单题超时')), 180000))
-                ]);
+                if (!isRetry && await hasAnyExistingAnswer([question])) {
+                    log('保留已有作答，待人工复核');
+                    unresolved.push(index + 1);
+                    continue;
+                }
+                await answerOneQuestion(question, page, log, modelOptions);
             } catch (err) {
-                log(`      ❌ 失败: ${err.message}`);
+                log('本题待复核：' + err.message);
+                unresolved.push(index + 1);
             }
-
-            await page.waitForTimeout(1200);
         }
 
+        if (unresolved.length) throw new Error('以下题号需复核，未提交：' + unresolved.join('、'));
         log('📤 提交试卷...');
         try {
             const openButton = await locate('button:has-text("提交试卷")');
-            if (openButton) await openButton.click();
+            if (!openButton) return false;
+            await openButton.click();
         } catch (err) {
             log(`⚠️ 打开提交面板失败: ${err.message}`);
+            return false;
         }
         await page.waitForTimeout(3000);
 
-        if (!await confirmQuizSubmission(page, log, locate)) break;
+        if (!await confirmQuizSubmission(page, log, locate)) return false;
 
         await page.waitForTimeout(3000);
         const failMsg = await checkFailDialog(page, log);
@@ -109,19 +103,21 @@ async function processQuizQuestions(page, log, courseId) {
                 await page.waitForTimeout(3000);
                 continue;
             }
-            log('⚠️ 重试次数已达上限');
+            log(RETRY_MODEL ? '重试次数已达上限' : '重试模型留空，不重做测验');
         } else {
-            log('✅ 测验提交成功');
+            const confirmed = await locate('.layui-layer-content:visible:has-text("测验通过")');
+            const complete = await page.locator('.basic.complete > .oneline.active').count();
+            if (!confirmed && !complete) {
+                log('未收到通过确认，保留待复核状态');
+                return false;
+            }
+            log('✅ 测验通过');
             quizPassed = true;
             break;
         }
     }
 
-    if (!quizPassed) {
-        await bruteForceWrongQuestions(page, log, locate);
-    }
-
-    await page.waitForTimeout(3000);
+    return quizPassed;
 }
 
 async function hasAnyExistingAnswer(questions) {
@@ -136,7 +132,7 @@ async function hasAnyExistingAnswer(questions) {
     return false;
 }
 
-async function answerOneQuestion(question, page, log, screenshotPath, modelOptions = {}) {
+async function answerOneQuestion(question, page, log, modelOptions = {}) {
     await question.scrollIntoViewIfNeeded();
     await page.waitForTimeout(600);
 
@@ -144,14 +140,9 @@ async function answerOneQuestion(question, page, log, screenshotPath, modelOptio
     log(`      类型: ${meta.questionType}`);
 
     if (['单选题', '多选题', '判断题'].includes(meta.questionType)) {
-        const answers = await recognizeChoiceAnswers(question, page, screenshotPath, meta.questionType, log, modelOptions);
-        if (!answers.length) {
-            log('      ⚠️ 识别失败，随机选择一个选项');
-            const options = await question.locator('.ti-a').all();
-            if (options.length > 0) {
-                await options[Math.floor(Math.random() * options.length)].click();
-            }
-            return;
+        const answers = await recognizeChoiceAnswers(question, meta.questionType, log, modelOptions);
+        if (!answers.length || (meta.questionType !== '多选题' && answers.length !== 1)) {
+            throw new Error('选择题答案为空或数量不符');
         }
         await clickChoiceAnswers(question, answers, log);
         return;
@@ -159,16 +150,13 @@ async function answerOneQuestion(question, page, log, screenshotPath, modelOptio
 
     if (['填空题', '名词解释', '问答题', '论述题'].includes(meta.questionType)) {
         const answerCount = Math.max(1, meta.textInputs.length, meta.ueContainers.length);
-        const answers = await recognizeTextAnswers(question, page, screenshotPath, meta.questionType, answerCount, log, modelOptions);
-        if (!answers.length) {
-            log('      ⚠️ 未识别到文本答案');
-            return;
-        }
+        const answers = await recognizeTextAnswers(question, meta.questionType, answerCount, log, modelOptions);
+        if (answers.length !== answerCount) throw new Error('文本答案数量不符');
         await fillTextAnswers(question, meta, answers, log);
         return;
     }
 
-    log(`      ⚠️ 暂未支持题型: ${meta.questionType}`);
+    throw new Error('未支持的题型');
 }
 
 async function detectQuestionMeta(question) {
@@ -226,47 +214,51 @@ async function detectQuestionMeta(question) {
     });
 }
 
-async function recognizeChoiceAnswers(question, page, screenshotPath, questionType, log, modelOptions = {}) {
-    for (let attempt = 1; attempt <= 5; attempt++) {
-        await question.screenshot({ path: screenshotPath });
-        const answers = await getAnswersFromImage(screenshotPath, questionType, log, modelOptions);
-        if (answers?.length > 0) {
-            log(`      🎯 答案: ${answers.join(', ')}`);
-            return answers;
-        }
-        log(`      ⚠️ 识别失败 (${attempt}/5)`);
-        if (attempt < 5) await page.waitForTimeout(1500);
+async function questionInput(question) {
+    const visual = question.locator('img:visible,canvas:visible,svg:visible');
+    if (!await visual.count()) {
+        const text = (await question.innerText()).trim();
+        if (!text) throw new Error('题目没有可读取的文字');
+        return { text };
     }
-    return [];
+    if (!CAPABILITIES.vision) throw new Error('图片输入已关闭');
+    const ready = await question.evaluate(async root => {
+        const images = [...root.querySelectorAll('img')].filter(img => img.getClientRects().length);
+        for (const img of images) img.loading = 'eager';
+        const end = Date.now() + 10000;
+        while (images.some(img => !img.complete) && Date.now() < end) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return images.every(img => img.complete && img.naturalWidth > 0);
+    });
+    if (!ready) throw new Error('题图未加载成功');
+    return { png: await question.screenshot({ type: 'png', animations: 'disabled', timeout: 15000 }) };
 }
 
-async function recognizeTextAnswers(question, page, screenshotPath, questionType, answerCount, log, modelOptions = {}) {
-    for (let attempt = 1; attempt <= 5; attempt++) {
-        await question.screenshot({ path: screenshotPath });
-        const answers = await getTextAnswersFromImage(screenshotPath, questionType, answerCount, log, modelOptions);
-        if (answers?.length > 0) {
-            log(`      🎯 文本答案: ${answers.join(' | ')}`);
-            return answers;
-        }
-        log(`      ⚠️ 文本识别失败 (${attempt}/5)`);
-        if (attempt < 5) await page.waitForTimeout(1500);
-    }
-    return [];
+async function recognizeChoiceAnswers(question, questionType, log, modelOptions) {
+    const { text, png } = await questionInput(question);
+    return png ? getAnswersFromImage(png, questionType, log, modelOptions)
+        : getChoiceAnswersFromText(text, questionType, log, modelOptions);
+}
+
+async function recognizeTextAnswers(question, questionType, answerCount, log, modelOptions) {
+    const { text, png } = await questionInput(question);
+    return png ? getTextAnswersFromImage(png, questionType, answerCount, log, modelOptions)
+        : getSubjectiveAnswers(text, answerCount, log, modelOptions);
 }
 
 async function clickChoiceAnswers(question, answers, log) {
-    for (const answer of answers) {
-        const clean = String(answer || '').replace(/[.\s、]/g, '');
-        let option = question.locator('.ti-a').filter({ hasText: `${clean}.` }).first();
-        if (await option.count() === 0) {
-            option = question.locator('.ti-a').filter({ hasText: clean }).first();
-        }
-        if (await option.count() > 0) {
-            await option.click();
-            log(`      ✅ 选择 ${answer}`);
-        } else {
-            log(`      ⚠️ 未找到选项 ${answer}`);
-        }
+    const options = question.locator('.ti-a:visible');
+    const labels = (await options.allInnerTexts()).map(text =>
+        text.trim().match(/^([A-Z])(?:[.．、:：)）\s]|$)/i)?.[1].toUpperCase());
+    const targets = [...new Set(answers.map(a => a.trim().toUpperCase()))].map(letter => {
+        const index = labels.indexOf(letter);
+        if (index < 0 || labels.lastIndexOf(letter) !== index) throw new Error('选项无法唯一定位');
+        return index;
+    });
+    for (const index of targets) {
+        await options.nth(index).click();
+        log('已选择 ' + labels[index]);
     }
 }
 
@@ -310,17 +302,17 @@ async function fillTextAnswers(question, meta, answers, log) {
     }
 
     if (!filled) {
-        log('      ⚠️ 没找到可填写的填空/问答控件');
+        throw new Error('未找到填写控件');
     }
 }
 
 function findQuestions(page, log) {
     return (async () => {
-        let questions = await page.locator('.queContainer').all();
+        let questions = await page.locator('.queContainer:visible').all();
         if (questions.length > 0) return questions;
         for (const frame of page.frames()) {
             try {
-                questions = await frame.locator('.queContainer').all();
+                questions = await frame.locator('.queContainer:visible').all();
                 if (questions.length > 0) {
                     log('📷 在 iframe 中找到题目');
                     return questions;
@@ -629,4 +621,4 @@ async function bruteForceWrongQuestions(page, log, locate) {
     log('⚠️ 暴力遍历结束');
 }
 
-module.exports = { processQuizQuestions, clickQuizTaskIfAvailable };
+module.exports = { answerOneQuestion, findQuestions, processQuizQuestions, clickQuizTaskIfAvailable };

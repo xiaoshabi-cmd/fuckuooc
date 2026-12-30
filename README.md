@@ -1,6 +1,31 @@
 # fuckuooc
 
-该项目已停止维护
+## 验证码登录（本地维护版）
+
+复制 config/config.txt.example 为根目录的 config.txt，填写 USERNAME 为本人手机号，清空 PASSWORD，并确保未设置 UOOC_PASSWORD 环境变量。运行 node start.js --login-only，只打开登录流程。首次请用同一号码完成官网验证，关闭窗口可以取消，保存成功后窗口自动关闭。再次执行可检查会话是否有效。
+
+正常运行 node start.js 或 GUI 时，密码留空会打开可见窗口并复用会话，失效后需重新验证。填写密码仍走原密码流程。会话仅供本项目使用，不会同步到日常浏览器。data/手机号/session.json 含明文登录 Cookie，请勿分享。关闭项目后删除该文件即可清除本机记录。
+
+## 讨论区
+
+先运行 npm run discussion:preview。程序只检查有讨论分值且未达标的课程，显示候选帖编号和字数，不发帖、不写回复历史，也不启动视频或作业。普通模式启用评论后会公开发布，沿用原项目从现有回复或主帖选取文字的方式。请先核对课程规则和内容使用权限。
+
+| 配置项 | 作用 |
+| --- | --- |
+| DISCUSSION_SCAN_PAGES | 每个分区每轮最多扫描页数，默认 1 |
+| DISCUSSION_INTERVAL_MS | 两次评论请求间最短间隔，默认 65000 毫秒 |
+
+讨论没有累计条数或轮数上限。每次成功回复后刷新成绩，达到讨论满分立即停止。无分值的课程跳过。若本轮无可回复的新帖、无法确认进度或成绩异常，暂停本课讨论，不视为满分。成绩更新有延迟时，可能多发回复。
+
+同一次运行跨页、跨区按帖号去重。跳过已关闭、禁用、删除、本人发布，以及本地记录或当前详情页显示本人已回复的帖子。连续失败 5 次或收到限流提示时停止本课讨论。回复记录保存在 data/手机号/discussion_课程ID.json，文件损坏时暂停，避免重复发送。运行 npm run test:discussion 使用模拟接口测试。
+
+## 断点与查漏
+
+每次启动从目录开头检查官网尚未完成的章节。若本地记录与官网冲突，优先复查官网未完成的视频。闯关锁定、加载失败或测验无法确认时，程序继续检查其他可访问章节，并在 data/手机号/pending-课程ID.json 中记录待处理项。处理前置任务后再次启动即可复查。
+
+## 视频调试
+
+运行 node start.js --video-debug，只处理课程中心显示“开始学习”或“继续学习”的课程。此模式关闭评论和作业，章节测验会记入待处理清单，视频内弹题等待手动处理。关闭项目启动的浏览器即可停止。普通模式仍使用原有测验逻辑。
 
 一键全自动完成 [UOOC 联盟](https://uooc.net.cn/) 课程学习，包括视频观看、视频内弹题、测验答题。运行后可最小化窗口，去做自己的事情。该工具修改自[https://github.com/YusongXiao/fuckuooc](https://github.com/YusongXiao/fuckuooc)，添加了自动评论与自动完成作业功能
 
@@ -11,7 +36,7 @@
 - **三课程并行** — 默认同时进行 3 个课程，多开标签页互不干扰
 - **自动完成视频内测验** — 视频播放中弹出的小测验，穷举选项组合自动破解
 - **自动完成视频后测验** — 截图题目 → 多模态大模型识图答题 → 自动提交，并通过人机验证
-- **答错自动重做 + 暴力兜底** — 测验未通过时自动切换更强模型重做；仍未通过则逐题穷举选项组合，直到通过
+- **测验异常处理** — 无法确认通过时记录待处理项，继续检查后续章节。
 - **真正的无人值守** — `node start.js` 之后最小化控制台和浏览器窗口即可，脚本全程自动运行
 
 ## 🎬 演示
@@ -43,7 +68,7 @@ git clone <你的仓库地址>
 cd fuckuooc
 
 # 生成本地配置：config.txt 已被 .gitignore 忽略，永远不会被提交
-copy config.txt.example config.txt
+copy config/config.txt.example config.txt
 ```
 
 ### 2. 安装依赖
@@ -64,7 +89,9 @@ PASSWORD=你的密码
 
 # LLM 配置（默认走 DeepSeek 官方接口）
 API_KEY=你的 DeepSeek API 密钥
-MODEL=deepseek-chat
+MODEL=deepseek-flash
+VISION_MODEL=deepseek-flash
+RETRY_MODEL=
 BASE_URL=https://api.deepseek.com/chat/completions
 ```
 
@@ -76,8 +103,8 @@ DeepSeek API 密钥获取：<https://platform.deepseek.com/api_keys>
 npm run doctor
 ```
 
-> ⚠️ **图像能力限制**：DeepSeek 官方接口目前按纯文本处理。图片题若被接口拒绝，程序会自动跳过识图、落到选项穷举兜底，不会卡死；若你换成支持多模态的兼容端点（如火山方舟 doubao），识图能力随之恢复。
-> 如果你的端点其实支持图像，可在 `config.txt` 设 `VISION_SUPPORTED=true` 强制启用。
+> 章节测验按题分流。文字题使用 MODEL，图片题在内存中截取单题，发送给 VISION_MODEL。DeepSeek 官方默认使用 deepseek-flash，其他端点默认使用主模型。
+> 设置 VISION_SUPPORTED=false 可关闭章节测验图片输入。若题图损坏、答案不完整或存在先前作答，程序继续检查后面的题目，保留需复核的题号并停止本卷提交。
 
 ### 4. 运行
 
@@ -94,9 +121,9 @@ npm run gui
 **隐藏 CMD 窗口启动（Windows）：**
 ```powershell
 # 创建桌面快捷方式（首次使用）
-powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
+powershell -ExecutionPolicy Bypass -File scripts/windows/create-shortcut.ps1
 
-# 或直接双击 launch-hidden.vbs 启动
+# 或直接双击 scripts/windows/launch-hidden.vbs 启动
 ```
 
 脚本启动后会自动打开浏览器完成登录、刷课、答题。你可以**最小化窗口**，去做自己的事。
@@ -120,15 +147,9 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 
 ### 模型要求与限制
 
-> **本项目仅在火山引擎平台 + doubao 系列模型下经过测试，其他模型或平台不保证可用性。**
+默认文字和图片题使用 DeepSeek 官方的 deepseek-flash，通过 OpenAI 兼容的 Chat Completions 接口请求 JSON。图片模型需要支持图片输入。切换到第三方端点时，请同步修改 MODEL 和 VISION_MODEL。
 
-脚本要求模型具备以下能力：
-
-1. **支持图片输入 / 多模态理解** — 需要读取题目截图
-2. **兼容 OpenAI Chat Completions 接口格式** — 脚本使用标准 OpenAI 请求体
-3. **支持深度思考**（`thinking` 参数）— 用于提升答题准确率
-
-理论上支持任何 OpenAI 格式的 API 地址。如果你使用其他平台遇到兼容性问题，可以尝试手动修改 `utils/module.js` 中的请求参数。
+RETRY_MODEL 留空时，测验只尝试一次，不切换模型或自动重交。请求失败、图片损坏或答案数量异常时会记录题号，继续检查下一题，并保留整卷待复核。填写重试模型后，图片题仍使用 VISION_MODEL。
 
 ### 配置参考
 
@@ -137,12 +158,13 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 | 字段 | 说明 | 默认值 |
 |---|---|---|
 | `USERNAME` | UOOC 登录手机号 | （必填） |
-| `PASSWORD` | UOOC 登录密码 | （必填） |
+| `PASSWORD` | UOOC 登录密码 | 留空使用验证码 |
 | `API_KEY` | 大模型 API Key | （必填） |
-| `MODEL` | 主模型 | `deepseek-chat` |
-| `RETRY_MODEL` | 答错后重做用的模型 | `deepseek-reasoner` |
+| `MODEL` | 主模型 | `deepseek-flash` |
+| RETRY_MODEL | 仅在官网明确提示未通过时使用，填写后最多重做一次 | 留空，不重做 |
 | `BASE_URL` | OpenAI 兼容的 chat/completions 地址（会自动补全路径） | `https://api.deepseek.com/chat/completions` |
 | `BROWSER_CHANNEL` | 浏览器通道：`chrome` / `msedge`；留空按 Chrome→Edge→Chromium 回退 | 空 |
+| VISION_MODEL | 单独指定图片模型 | DeepSeek 官方使用 deepseek-flash |
 | `VISION_SUPPORTED` | 强制声明端点是否支持图像输入 | 按供应商推断 |
 | `THINKING_SUPPORTED` | 强制声明是否发送 thinking 参数 | 按供应商推断 |
 
@@ -150,7 +172,7 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 
 - 脚本以**非无头模式**运行（会看到浏览器操作），启动后可最小化窗口，但**请勿手动操作浏览器**
 - 视频播放为 2 倍速静音，播放达到 98.5% 或剩余不足 3 秒即判定完成
-- 测验提交后自动检测分数，若未通过则切换更强模型重做；两次 LLM 均未通过时启动暴力遍历，逐题穷举选项组合
+- 章节测验提交后检查通过提示和目录状态，结果不明确时不再重复提交。
 - 讨论、考试、作业不会自动完成，需要人工介入
 - 模型答题正确率取决于模型本身的识图和理解能力，无法保证 100% 正确
 - 大模型 API 调用会产生费用，请关注用量
@@ -185,35 +207,19 @@ powershell -ExecutionPolicy Bypass -File create-shortcut.ps1
 ## 📁 项目结构
 
 ```
-start.js
-config.txt.example     # 配置模板（进仓库）
-config.txt             # 本地配置（.gitignore 忽略）
-utils/
-  browser.js         # 浏览器启动、验证码、人类点击
-  cli.js             # 启动时两个开关
-  config.js          # 配置读取、校验、供应商识别
-  course.js          # 学习窗口主循环
-  discussion.js      # 评论逻辑
-  login.js           # 登录与总调度
-  logger.js          # 彩色日志
-  module.js          # 统一大模型调用层
-  quiz.js            # 测验处理
-  task.js            # 作业处理
-  task_worker.js     # 评论/作业独立窗口
-  video.js           # 视频播放与进度记录
-scripts/
-  check.js           # 静态检查：语法 / 密钥 / 悬空 require / 循环依赖
-  doctor.js          # 配置自检：端点、模型、浏览器通道
-test/
-  config.test.js     # 配置解析与校验
-  module.test.js     # LLM 响应解析
-data/
-  <username>/
-    <courseId>.txt
-    discussion_<courseId>.json
+start.js                 # 命令行入口
+config.txt               # 本地配置，不提交
+config/                  # 配置模板
+data/                    # 各账号的登录状态和学习记录，不提交
+docs/                    # 原理、规划、审查报告和上游同步说明
+electron/                # 桌面应用及界面资源
+utils/                   # 登录、课程、视频、测验和模型调用
+scripts/                 # 静态检查和配置诊断
+  windows/               # Windows 启动器和快捷方式生成脚本
+test/                    # 单元测试、浏览器测试和模型联调
 ```
 
-如需详细了解实现原理，请移步 [原理.md](原理.md)。
+如需详细了解实现原理，请移步 [原理.md](docs/原理.md)。
 
 ---
 
@@ -227,7 +233,7 @@ npm run verify    # check + test
 ```
 
 三个命令都不需要额外依赖，CI 配置见 `.github/workflows/ci.yml`。
-与上游仓库的同步策略（只 cherry-pick）见 [FORK.md](FORK.md)。
+与上游仓库的同步策略（只 cherry-pick）见 [FORK.md](docs/FORK.md)。
 
 ---
 
@@ -242,7 +248,7 @@ npm run verify    # check + test
 - 本项目仅用于浏览器自动化、页面流程分析与个人技术研究，请在遵守学校、平台、课程规则及适用法律法规的前提下使用。
 - 使用者应自行承担因使用本项目产生的账号、课程、成绩、纪律、合规与费用风险。
 - 章节测验的答案正确率由所配置模型的识图和理解能力决定，无法保证正确率、稳定性或可用性。
-- 当模型识别失败、页面结构变化、网络异常、验证码策略变化或平台风控升级时，脚本可能失败、卡住或随机选择兜底答案。
+- 当模型识别失败、页面结构变化、网络异常、验证码策略变化或平台风控升级时，脚本可能暂停并记录待处理项。
 - 大模型接口通常按量计费，截图上传与多次重试都会产生额外费用。
 
 ## 📄 许可证

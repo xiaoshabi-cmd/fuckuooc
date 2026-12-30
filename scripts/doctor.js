@@ -39,7 +39,7 @@ function checkConfigFile() {
     console.log('\n配置文件');
     const configPath = config.getConfigPath();
     const exists = fs.existsSync(configPath);
-    line(exists ? OK : BAD, `${configPath}${exists ? '' : ' 不存在，请复制 config.txt.example 为 config.txt'}`);
+    line(exists ? OK : BAD, `${configPath}${exists ? '' : ' 不存在，请复制 config/config.txt.example 为 config.txt'}`);
 
     const gitignorePath = path.join(ROOT, '.gitignore');
     if (fs.existsSync(gitignorePath)) {
@@ -64,9 +64,9 @@ function checkModelConfig(validation) {
         line(WARN, `将按 ${normalized} 调用（已自动补全端点路径）`);
     }
     line(OK, `供应商：${config.PROVIDER.label}（${config.PROVIDER.id}）`);
-    line(OK, `主模型：${config.MODEL_NAME} / 重试模型：${config.RETRY_MODEL}`);
+    line(OK, `主模型：${config.MODEL_NAME} / 重试模型：${config.RETRY_MODEL || '关闭'}`);
     line(config.CAPABILITIES.vision ? OK : WARN,
-        `图像输入：${config.CAPABILITIES.vision ? '默认按支持处理' : '默认按不支持处理，识图题会走选项穷举兜底'}`);
+        `图像输入：${config.CAPABILITIES.vision ? config.VISION_MODEL : '已关闭，图片题保留待复核'}`);
     line(config.CAPABILITIES.thinking ? OK : OK,
         `thinking / reasoning_effort 参数：${config.CAPABILITIES.thinking ? '会携带' : '不携带'}`);
     if (config.PROVIDER.hint) line(WARN, config.PROVIDER.hint);

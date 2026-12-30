@@ -3,6 +3,7 @@ const path = require('path');
 const {
     API_KEY,
     MODEL_NAME,
+    VISION_MODEL,
     API_BASE_URL,
     CAPABILITIES,
     PROVIDER
@@ -15,7 +16,7 @@ const {
 // ============================================================
 
 const REQUEST_TIMEOUT_MS = 600000;
-const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MAX_RETRIES = 1;
 const BASE_BACKOFF_MS = 1000;
 const ERROR_BODY_LIMIT = 300;
 
@@ -142,6 +143,10 @@ function buildRequestBody({ model, messages, temperature }) {
         body.reasoning_effort = 'high';
     }
 
+    if (PROVIDER.id === 'deepseek' && model === 'deepseek-flash') {
+        body.response_format = { type: 'json_object' };
+        body.thinking = { type: runtime.thinking ? 'enabled' : 'disabled' };
+    }
     return body;
 }
 
@@ -228,11 +233,12 @@ function readMessageContent(data) {
 function assertVisionAvailable(log) {
     if (runtime.vision !== 'unsupported') return true;
     const _log = log || console.log;
-    _log(`⚠️ 已确认端点不支持图像：跳过识图，改由选项穷举兜底（${PROVIDER.label}）`);
+    _log(`⚠️ 已确认端点不支持图像：跳过识图，保留待复核状态（${PROVIDER.label}）`);
     return false;
 }
 
 function readImageAsBase64(imagePath) {
+    if (Buffer.isBuffer(imagePath)) return imagePath.toString("base64");
     const absPath = path.resolve(imagePath);
     return fs.readFileSync(absPath).toString('base64');
 }
@@ -244,7 +250,7 @@ function readImageAsBase64(imagePath) {
 // 客观题：截图 -> 选项字母数组
 async function getAnswersFromImage(imagePath, questionType = '选择题', log, options = {}) {
     const _log = log || console.log;
-    const modelName = options.model || MODEL_NAME;
+    const modelName = options.visionModel || VISION_MODEL;
 
     if (!assertVisionAvailable(_log)) return [];
 
@@ -311,7 +317,7 @@ async function getSubjectiveAnswers(questionText, answerCount = 1, log, options 
 // 填空 / 名词解释 / 问答 / 论述：截图 -> 文本答案数组
 async function getTextAnswersFromImage(imagePath, questionType = '填空题', answerCount = 1, log, options = {}) {
     const _log = log || console.log;
-    const modelName = options.model || MODEL_NAME;
+    const modelName = options.visionModel || VISION_MODEL;
     const limit = Math.max(1, answerCount);
 
     if (!assertVisionAvailable(_log)) return [];
@@ -346,7 +352,25 @@ async function getTextAnswersFromImage(imagePath, questionType = '填空题', an
     return normalizeAnswers(parsed.answers, limit);
 }
 
+async function getChoiceAnswersFromText(text, type, log, options = {}) {
+    const result = await requestChat({
+        model: options.model || MODEL_NAME,
+        promptText: [
+            '判断题和单选题仅选一个字母，多选题每个选项单列。只输出 JSON 对象，格式为 {"answers":["A"]}。信息不足时返回 {"answers":[]}。',
+            type, text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+        ].join('\n'),
+        log
+    });
+    if (!result.ok) throw new Error('模型请求失败：' + (result.lastError?.status || result.reason));
+    const parsed = extractJsonObject(readMessageContent(result.data));
+    if (!Array.isArray(parsed?.answers)) throw new Error('模型未返回 answers 数组');
+    const answers = normalizeAnswers(parsed.answers);
+    if (!answers.length) throw new Error('模型未能判断该题');
+    return answers;
+}
+
 module.exports = {
+    getChoiceAnswersFromText,
     getAnswersFromImage,
     getSubjectiveAnswers,
     getTextAnswersFromImage,

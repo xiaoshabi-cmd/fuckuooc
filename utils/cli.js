@@ -6,9 +6,7 @@ const {
     ENABLE_DISCUSSION,
     ENABLE_HOMEWORK,
     DISCUSSION_INTERVAL_MS,
-    DISCUSSION_MAX_POSTS,
     DISCUSSION_SCAN_PAGES,
-    DISCUSSION_MAX_ROUNDS,
     HOMEWORK_MAX_TASKS
 } = require('./config');
 
@@ -19,9 +17,7 @@ function getDefaultRuntimeOptions() {
         enableHomework: ENABLE_HOMEWORK,
         enableTaskWorker: ENABLE_DISCUSSION || ENABLE_HOMEWORK,
         discussionIntervalMs: DISCUSSION_INTERVAL_MS,
-        discussionMaxPosts: DISCUSSION_MAX_POSTS,
         discussionScanPages: DISCUSSION_SCAN_PAGES,
-        discussionMaxRounds: DISCUSSION_MAX_ROUNDS,
         homeworkMaxTasks: HOMEWORK_MAX_TASKS
     };
 }
