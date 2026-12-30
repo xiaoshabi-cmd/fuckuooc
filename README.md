@@ -114,4 +114,4 @@ RETRY_MODEL=
 
 提交问题时，请在 [Issues](https://github.com/xiaoshabi-cmd/fuckuooc/issues) 中说明运行模式、复现步骤、预期行为和脱敏后的错误信息。
 
-本项目基于 [YusongXiao/fuckuooc](https://github.com/YusongXiao/fuckuooc) 修改。另见[实现原理](docs/原理.md)、[上游同步说明](docs/FORK.md)和 [MIT 许可证](LICENSE)。
+本项目基于 [YusongXiao/fuckuooc](https://github.com/YusongXiao/fuckuooc) 修改。源仓库已不再维护。另见[实现原理](docs/原理.md)、[上游同步说明](docs/FORK.md)和 [MIT 许可证](LICENSE)。
